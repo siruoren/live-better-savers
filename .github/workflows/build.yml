@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  macos:
+  macos-saver:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +76,7 @@ jobs:
           path: wallpaper/dist/LiveBetterWallpaper.dmg
           if-no-files-found: error
 
-  windows:
+  windows-saver:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
