@@ -248,11 +248,12 @@ def run_screensaver(cfg):
 # ---------------------------------------------------------------- 预览小窗（/p）
 
 def _embed_into_hwnd(root, hwnd, w, h):
-    """把 tk 根窗口真正嵌入屏保宿主窗口（/p 预览）。
+    """把 tk 根窗口真正嵌入屏保宿主窗口（/p 预览），全程后台执行。
 
     此前直接对 root.winfo_id() SetParent，而带标题栏的真正顶层窗口
     （winfo_id 的父窗口）仍留在桌面 → 桌面上出现一个独立小弹窗。
-    这里找到顶层 HWND、去掉标题栏边框后再挂进宿主窗口。"""
+    这里在窗口隐藏状态下找到顶层 HWND、去掉标题栏边框后挂进宿主窗口，
+    调用方随后才 deiconify 显示——窗口从不落桌面。"""
     u32 = ctypes.windll.user32
     root.overrideredirect(True)
     root.update_idletasks()
@@ -410,10 +411,20 @@ def run_preview(cfg, hwnd):
     state["next_index"] = pick_next_index()
     threading.Thread(target=pre_render_next, daemon=True).start()
     root.after(500, on_tick)
-    try:
-        _embed_into_hwnd(root, hwnd, w, h)
-    except Exception:
-        pass
+
+    def _embed_then_show():
+        # 先嵌入宿主预览窗口再显示：窗口创建即隐藏，全程不在桌面露面
+        try:
+            _embed_into_hwnd(root, hwnd, w, h)
+        except Exception:
+            pass
+        try:
+            root.deiconify()
+        except Exception:
+            pass
+
+    root.withdraw()  # 创建即隐藏：SetParent 之前绝不映射到桌面
+    root.after(10, _embed_then_show)
     root.mainloop()
 
 
