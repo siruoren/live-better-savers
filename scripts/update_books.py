@@ -16,6 +16,7 @@ import json
 import re
 import sys
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -193,11 +194,12 @@ def fetch_book_upstream(cfg):
     sections = []
     try:
         files = list_book_files(proxy, retries)
+        print("book files listed: %d" % len(files), flush=True)
         if files:
             def grab(path):
                 text, src = book.fetch_text(up_raw_urls(BOOK_UPSTREAM, path),
                                             proxy, retries)
-                return path, text, src
+                return text, src
 
             with ThreadPoolExecutor(max_workers=8) as pool:
                 futures = {pool.submit(grab, p): p for p in files}
@@ -205,11 +207,13 @@ def fetch_book_upstream(cfg):
                 for fut in as_completed(futures):
                     try:
                         got[futures[fut]] = fut.result()
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        print("book fetch fail: %s (%s)" % (futures[fut], e),
+                              flush=True)
             for path in sorted(got):
                 sec_title, entries = _parse_md(got[path][0])
                 if not entries:
+                    print("book parse empty: %s" % path, flush=True)
                     continue
                 items = []
                 for e in entries:
@@ -234,7 +238,9 @@ def fetch_book_upstream(cfg):
             for i, sec in enumerate(_parse_pages(text), 1):
                 sec["no"] = i
                 sections.append(sec)
-        except Exception:
+            print("book pages fallback: %d sections" % len(sections), flush=True)
+        except Exception as e:
+            print("book pages fallback fail: %s" % e, flush=True)
             return None
 
     sections.sort(key=lambda s: s.get("no", 0))
@@ -297,20 +303,28 @@ def fetch_laws_upstream(cfg):
     all_sections, n_laws = [], 0
     # 节号必须跨刷新稳定：法律索引按文件路径顺序确定分配
     order = {p: i for i, p in enumerate(sorted(files))}
+
+    def grab(p):
+        text, _src = book.fetch_text(law_raw_urls(p), proxy, retries)
+        return p, text
+
     with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = {pool.submit(lambda p=p: book.fetch_text(law_raw_urls(p), proxy, retries)):
-                   p for p in files}
+        futures = {pool.submit(grab, p): p for p in files}
         for fut in as_completed(futures):
             path = futures[fut]
             try:
-                _path, text, _src = fut.result()
-            except Exception:
+                _path, text = fut.result()
+            except Exception as e:
+                print("law fetch fail: %s (%s)" % (path, e), flush=True)
                 continue
             try:
                 _law_title, secs = laws.parse_law(text, law_index=order[path])
-            except Exception:
+            except Exception as e:
+                print("law parse fail: %s (%s)" % (path, e), flush=True)
+                traceback.print_exc()
                 continue
             if not secs:
+                print("law parse empty: %s" % path, flush=True)
                 continue
             n_laws += 1
             all_sections.extend(secs)
