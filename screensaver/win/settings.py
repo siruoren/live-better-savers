@@ -95,11 +95,14 @@ class SettingsWindow:
 
         row1 = ttk.Frame(box); row1.pack(fill="x", pady=3)
         ttk.Label(row1, text="每条显示").pack(side="left")
-        self.spin_duration = ttk.Spinbox(row1, from_=1, to=60, width=5,
-                                         textvariable=tk.StringVar(
-                                             value=str(int(self.cfg.get("duration_minutes", 10)))))
+        try:
+            dur_secs = int(config.duration_seconds(self.cfg))
+        except Exception:
+            dur_secs = 600
+        self.spin_duration = ttk.Spinbox(row1, from_=10, to=3600, increment=10, width=6,
+                                         textvariable=tk.StringVar(value=str(dur_secs)))
         self.spin_duration.pack(side="left", padx=4)
-        ttk.Label(row1, text="分钟后换下一条").pack(side="left")
+        ttk.Label(row1, text="秒后换下一条（最小 10 秒）").pack(side="left")
         self.shuffle = bool(self.cfg.get("shuffle", True))
         ttk.Label(row1, text="    显示顺序").pack(side="left")
         self.var_shuffle = tk.BooleanVar(value=self.shuffle)
@@ -305,10 +308,11 @@ class SettingsWindow:
 
     def on_save(self):
         try:
-            duration = max(1, min(60, int(float(self.spin_duration.get()))))
+            secs = max(10, min(3600, int(float(self.spin_duration.get()))))
         except ValueError:
-            duration = 10
-        self.cfg["duration_minutes"] = duration
+            secs = 600
+        self.cfg["duration_seconds"] = secs
+        self.cfg["duration_minutes"] = max(1, round(secs / 60))  # 兼容旧字段
         self.cfg["blur_radius"] = int(float(self.scale_blur.get()))
         self.cfg["proxy"] = self.entry_proxy.get().strip()
         try:

@@ -22,9 +22,14 @@ import objc  # noqa: E402
 
 from core import book, config, laws
 
-DURATIONS = [1, 5, 10, 15, 20, 30, 45, 60]
+DURATIONS = [10, 30, 60, 120, 300, 600, 1200, 1800, 3600]  # 秒
 SHEET_W, SHEET_H = 480, 620
 ROW_H = 24
+
+
+def _dur_title(secs):
+    """时长选项标题：不足 1 分钟显示秒，否则显示分钟。"""
+    return "%d 秒" % secs if secs < 60 else "%d 分钟" % (secs // 60)
 
 
 class FlippedDocView(NSView):
@@ -131,19 +136,19 @@ class SheetController(NSObject):
         self.scroll.setHasVerticalScroller_(True)
         self._rebuild_list()
 
-        # 每条时长（y_top 480）
+        # 每条时长（y_top 480，秒制，最小 10 秒）
         _label(content, "每条显示", 20, 480, 70)
-        self.dur_popup = NSPopUpButton.alloc().initWithFrame_(((0, 0), (90, 26)))
-        _place(content, self.dur_popup, 90, 478, 90, 26)
+        self.dur_popup = NSPopUpButton.alloc().initWithFrame_(((0, 0), (110, 26)))
+        _place(content, self.dur_popup, 90, 478, 110, 26)
         durations = list(DURATIONS)
-        cur = int(self.cfg.get("duration_minutes", 10))
+        cur = int(config.duration_seconds(self.cfg))
         if cur not in durations:
             durations.append(cur)
             durations.sort()
-        self.dur_popup.addItemsWithTitles_(["%d 分钟" % d for d in durations])
+        self.dur_popup.addItemsWithTitles_([_dur_title(d) for d in durations])
         self.dur_popup.selectItemAtIndex_(durations.index(cur))
         self._durations = durations
-        _label(content, "分钟后换下一条", 190, 482, 130, size=12, gray=True)
+        _label(content, "后换下一条", 210, 482, 110, size=12, gray=True)
 
         # 显示顺序单选框（随机 / 顺序）
         self.shuffle = bool(self.cfg.get("shuffle", True))
@@ -397,7 +402,9 @@ class SheetController(NSObject):
             self.status.setStringValue_("更新失败：所有数据源均不可用，可填写代理后重试")
 
     def save_(self, sender):
-        self.cfg["duration_minutes"] = self._durations[self.dur_popup.indexOfSelectedItem()]
+        secs = self._durations[self.dur_popup.indexOfSelectedItem()]
+        self.cfg["duration_seconds"] = secs
+        self.cfg["duration_minutes"] = max(1, round(secs / 60))  # 兼容旧字段
         self.cfg["blur_radius"] = int(self.blur_slider.intValue())
         self.cfg["proxy"] = str(self.proxy_field.stringValue()).strip()
         self.cfg["retries"] = self.retry_popup.indexOfSelectedItem() + 1

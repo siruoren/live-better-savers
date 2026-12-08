@@ -190,10 +190,10 @@ class SlidesView(NSView):
             return
 
         try:
-            duration = self._saver_cfg.get("duration_minutes", 10)
+            duration = config.duration_seconds(self._saver_cfg)
             if self._saver_is_preview:
-                duration = min(duration / 12.0, 10.0)
-            if self._saver_entries and time.time() - self._saver_shown_since >= duration * 60:
+                duration = min(duration, 10.0)
+            if self._saver_entries and time.time() - self._saver_shown_since >= duration:
                 self._saver_show_next(fade=True)
             elif self._saver_entries:
                 minute = time.strftime("%H:%M")
@@ -220,7 +220,7 @@ class SlidesView(NSView):
                 pil = render.compose_background(
                     self._saver_wp.get("path") if self._saver_wp else None,
                     (int(w), int(h)),
-                    self._saver_cfg.get("blur_radius", 24),
+                    self._saver_cfg.get("blur_radius", 12),
                     self._saver_cfg.get("dim", 0.45))
                 self._saver_bg.setImage_(_pil_to_nsimage(pil))
             except Exception:
@@ -255,7 +255,7 @@ class SlidesView(NSView):
             pil = render.compose_background(
                 self._saver_wp.get("path") if self._saver_wp else None,
                 (int(w), int(h)),
-                self._saver_cfg.get("blur_radius", 24),
+                self._saver_cfg.get("blur_radius", 12),
                 self._saver_cfg.get("dim", 0.45))
             bg.setImage_(_pil_to_nsimage(pil))
         except Exception:
@@ -339,12 +339,31 @@ class SlidesView(NSView):
         timer.invalidate()
         entry = timer.userInfo()
         self._saver_show_entry(entry)
-        self._saver_container.setAlphaValue_(0.0)
+        # PPT 覆盖动画：新画面从屏幕底部升起覆盖旧画面（不透明）
+        f = self.bounds()
+        h = f.size.height
+        c = self._saver_container
+        final = c.frame()
+        c.setFrame_(NSMakeRect(final.origin.x, final.origin.y - h,
+                               final.size.width, final.size.height))
+        c.setAlphaValue_(1.0)
         NSAnimationContext.beginGrouping()
-        NSAnimationContext.currentContext().setDuration_(FADE_IN)
-        self._saver_container.animator().setAlphaValue_(1.0)
+        NSAnimationContext.currentContext().setDuration_(0.6)
+        c.animator().setFrame_(final)
         NSAnimationContext.endGrouping()
+        # 文字淡入：覆盖进行时文字保持透明，随后 0.5s 淡入
+        self._saver_text.setAlphaValue_(0.0)
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            0.45, self, "saverTextFadeIn:", None, False)
         self._saver_fading = False
+
+    def saverTextFadeIn_(self, timer):
+        timer.invalidate()
+        t = self._saver_text
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(0.5)
+        t.animator().setAlphaValue_(1.0)
+        NSAnimationContext.endGrouping()
 
     def _saver_show_entry(self, entry):
         if not self._saver_built:

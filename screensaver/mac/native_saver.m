@@ -202,6 +202,10 @@ static NSTextField *LBLabelProxy(CGFloat size);
     cfg[@"sources"] = [d[@"sources"] isKindOfClass:[NSDictionary class]]
                       ? d[@"sources"] : @{};
     cfg[@"duration_minutes"] = d[@"duration_minutes"] ?: @10;
+    // 每条停留秒数：新字段优先，旧 duration_minutes 换算；最小 10 秒
+    double secs = [(NSNumber *)d[@"duration_seconds"] doubleValue];
+    if (secs <= 0) secs = [(NSNumber *)d[@"duration_minutes"] doubleValue] * 60.0;
+    cfg[@"duration_seconds"] = @(MAX(10.0, secs));
     cfg[@"proxy"] = d[@"proxy"] ?: @"";
     cfg[@"retries"] = d[@"retries"] ?: @3;
     cfg[@"blur_radius"] = d[@"blur_radius"] ?: @12;
@@ -335,8 +339,8 @@ static NSString *LBLawGroupOf(NSString *title) {
     [fmt setDateFormat:@"HH:mm"];
     [self.clockField setStringValue:[fmt stringFromDate:[NSDate date]]];
     NSTimeInterval held = [[NSDate date] timeIntervalSinceDate:self.shownSince];
-    double minutes = [(NSNumber *)self.cfg[@"duration_minutes"] doubleValue];
-    NSTimeInterval limit = self.isPreview ? 10.0 : MAX(60.0, minutes * 60.0);
+    double seconds = [(NSNumber *)self.cfg[@"duration_seconds"] doubleValue];
+    NSTimeInterval limit = self.isPreview ? 10.0 : MAX(10.0, seconds);
     if (held >= limit) {
         // 显示顺序：shuffle=随机换（避免重复），否则顺序轮播
         NSInteger n = (NSInteger)self.entries.count;
@@ -345,7 +349,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         self.index = (shuffle && n > 1)
             ? (self.index + 1 + arc4random_uniform((u_int32_t)(n - 1))) % n
             : (self.index + 1) % n;
-        [self showEntryAtIndex:self.index];
+        [self switchToEntryAnimated:self.index];
     }
 }
 
@@ -478,6 +482,78 @@ static NSString *LBLawGroupOf(NSString *title) {
     [self setNeedsDisplay:YES];
 }
 
+// 组装条目文案（动画切换与直接显示共用）
+- (void)entryTextAtIndex:(NSInteger)i
+                    meta:(NSMutableString **)meta title:(NSString **)title desc:(NSString **)desc {
+    NSDictionary *e = self.entries[i % (NSInteger)self.entries.count];
+    NSMutableString *m = [NSMutableString string];
+    NSString *sec = e[@"sec"];
+    if (sec.length) [m appendString:sec];
+    NSString *grade = e[@"grade"];
+    if ([grade isKindOfClass:[NSString class]] && grade.length && ![grade isEqualToString:@"-"])
+        [m appendFormat:@"   %@ 级", grade];
+    NSString *ratio = e[@"ratio"];
+    if ([ratio isKindOfClass:[NSString class]] && ratio.length)
+        [m appendFormat:@"   性价比 %@", ratio];
+    *meta = m;
+    *title = e[@"title"] ?: @"";
+    NSString *d = e[@"desc"] ?: @"";
+    if (d.length > 400) d = [d substringToIndex:400];
+    *desc = d;
+}
+
+// PPT 覆盖式切换：旧文字淡出 → 新文字从底部升起覆盖 + 淡入
+- (void)switchToEntryAnimated:(NSInteger)i {
+    if (!self.viewsBuilt) return;
+    NSMutableString *meta; NSString *title, *desc;
+    [self entryTextAtIndex:i meta:&meta title:&title desc:&desc];
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    [fmt setDateFormat:@"HH:mm"];
+    NSString *clock = [fmt stringFromDate:[NSDate date]];
+    self.shownSince = [NSDate date];  // 立即起算，避免动画期间重复触发
+
+    NSArray *fields = @[self.metaField ?: [NSNull null], self.titleField ?: [NSNull null],
+                        self.descField ?: [NSNull null], self.clockField ?: [NSNull null]];
+    [NSAnimationContext beginGrouping];
+    [[NSAnimationContext currentContext] setDuration:0.30];
+    [[NSAnimationContext currentContext] setCompletionHandler:^{
+        CGFloat drop = self.bounds.size.height * 0.95;
+        NSMutableArray *finals = [NSMutableArray array];
+        for (NSView *v in fields)
+            if ([v isKindOfClass:[NSTextField class]])
+                [finals addObject:[NSValue valueWithRect:v.frame]];
+        // 新文案就位，先放到屏幕底部外（透明）
+        [self.metaField setStringValue:meta];
+        [self.titleField setStringValue:title];
+        [self.descField setStringValue:desc];
+        [self.clockField setStringValue:clock];
+        NSInteger k = 0;
+        for (NSView *v in fields) {
+            if (![v isKindOfClass:[NSTextField class]]) continue;
+            NSRect final = [finals[k++] rectValue];
+            v.frame = NSOffsetRect(final, 0, -drop);
+            v.alphaValue = 0.0;
+        }
+        // 升起覆盖旧内容 + 淡入
+        [NSAnimationContext beginGrouping];
+        [[NSAnimationContext currentContext] setDuration:0.55];
+        k = 0;
+        for (NSView *v in fields) {
+            if (![v isKindOfClass:[NSTextField class]]) continue;
+            NSRect final = [finals[k++] rectValue];
+            [[v animator] setFrame:final];
+            [[v animator] setAlphaValue:1.0];
+        }
+        [NSAnimationContext endGrouping];
+    }];
+    for (NSView *v in fields) {
+        if (![v isKindOfClass:[NSTextField class]]) continue;
+        [[v animator] setAlphaValue:0.0];
+    }
+    [NSAnimationContext endGrouping];
+    [self setNeedsDisplay:YES];
+}
+
 - (void)drawRect:(NSRect)rect {
     [[NSColor colorWithCalibratedWhite:0.06 alpha:1.0] setFill];
     NSBezierPath *bg = [NSBezierPath bezierPathWithRect:rect];
@@ -540,7 +616,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         self.entryState = [NSMutableDictionary dictionary];
         self.masterState = [NSMutableDictionary dictionary];
         self.childState = [NSMutableDictionary dictionary];
-        self.durations = @[@1, @5, @10, @15, @20, @30, @45, @60];
+        self.durations = @[@10, @30, @60, @120, @300, @600, @1200, @1800, @3600];  // 秒
         [self buildModelAndState];
     }
     return self;
@@ -639,11 +715,21 @@ static NSString *LBLawGroupOf(NSString *title) {
     [c addSubview:lbl];
     self.duration = [[NSPopUpButton alloc] initWithFrame:NSZeroRect];
     [self.duration setFrame:[self rectAtTop:410 left:90 width:100 height:26]];
-    NSNumber *cur = self.cfg[@"duration_minutes"];
+    NSNumber *cur = self.cfg[@"duration_seconds"];
     for (NSNumber *d in self.durations)
-        [self.duration addItemWithTitle:[NSString stringWithFormat:@"%@ 分钟", d]];
+        [self.duration addItemWithTitle:[self titleForSeconds:d]];
     NSInteger idx = [self.durations indexOfObject:cur];
-    if (idx == NSNotFound) idx = 2;
+    if (idx == NSNotFound) {
+        // 旧配置只有分钟：就近匹配
+        NSInteger mins = [(NSNumber *)self.cfg[@"duration_minutes"] intValue];
+        NSInteger nearest = 2;
+        for (NSInteger k = 0; k < (NSInteger)self.durations.count; k++)
+            if ([self.durations[k] integerValue] <= MAX(10, mins * 60)) nearest = k;
+        idx = nearest;
+        [self.duration addItemWithTitle:[NSString stringWithFormat:@"%ld 秒",
+                                         (long)MAX(10, mins * 60)]];
+        self.durations = [self.durations arrayByAddingObject:@(MAX(10, mins * 60))];
+    }
     [self.duration selectItemAtIndex:idx];
     [c addSubview:self.duration];
 
@@ -737,6 +823,13 @@ static NSString *LBLawGroupOf(NSString *title) {
 
     self.window = win;
     return win;
+}
+
+// 时长选项标题：不足 1 分钟显示秒，否则显示分钟
+- (NSString *)titleForSeconds:(NSNumber *)secs {
+    NSInteger s = [secs integerValue];
+    if (s < 60) return [NSString stringWithFormat:@"%ld 秒", (long)s];
+    return [NSString stringWithFormat:@"%ld 分钟", (long)(s / 60)];
 }
 
 // 更新按钮标题：附带缓存数据里最新一次的更新时间
@@ -948,7 +1041,8 @@ static NSString *LBLawGroupOf(NSString *title) {
 
 - (void)saveConfig {
     NSMutableDictionary *cfg = [LBReadConfigLatest() ?: @{} mutableCopy];
-    cfg[@"duration_minutes"] = self.durations[self.duration.indexOfSelectedItem];
+    cfg[@"duration_seconds"] = self.durations[self.duration.indexOfSelectedItem];
+    cfg[@"duration_minutes"] = @(MAX(1, [(NSNumber *)cfg[@"duration_seconds"] intValue] / 60));  // 兼容旧字段
     cfg[@"proxy"] = self.proxyField.stringValue;
     cfg[@"retries"] = @(self.retries.indexOfSelectedItem + 1);
     cfg[@"blur_radius"] = @(MAX(0, (int)lround(self.blur.doubleValue * 0.6)));

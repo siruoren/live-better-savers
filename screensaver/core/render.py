@@ -98,11 +98,16 @@ def _crop_lines(text, font, max_w, max_lines, draw):
 
 # ---------------------------------------------------------------- 整帧合成
 
-def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer=""):
-    """渲染一帧完整画面（背景 + 徽章 + 标题 + 描述 + 页脚）。PIL.Image (RGB)。"""
+def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer="",
+                 draw_text=True):
+    """渲染一帧完整画面（背景 + 徽章 + 标题 + 描述 + 页脚）。PIL.Image (RGB)。
+
+    draw_text=False 只渲染背景（供切换动画的文字淡入分层使用）。"""
     w, h = size
     bg = compose_background(wallpaper_path, size,
-                            cfg.get("blur_radius", 24), cfg.get("dim", 0.45)).convert("RGBA")
+                            cfg.get("blur_radius", 12), cfg.get("dim", 0.45)).convert("RGBA")
+    if not draw_text:
+        return bg.convert("RGB")
 
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)

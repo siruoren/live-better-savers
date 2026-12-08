@@ -9,7 +9,8 @@ from pathlib import Path
 DEFAULTS = {
     "sections": [],            # 旧版勾选（迁移到 sources.book.sections 后保留兼容）
     "sources": None,           # 双数据源：{book: {enabled, sections}, laws: {...}}；None = 用 DEFAULT_SOURCES
-    "duration_minutes": 10,    # 每条建议停留时长（分钟）
+    "duration_minutes": 10,    # 每条建议停留时长（分钟，旧字段，向后兼容）
+    "duration_seconds": 600,   # 每条建议停留时长（秒），最小 10 秒；优先于 duration_minutes
     "blur_radius": 12,         # 背景高斯模糊强度（默认 20% = 12px，上限 60px）
     "dim": 0.45,               # 背景压暗程度 0~1
     "shuffle": True,           # 条目显示顺序：True=随机 False=顺序
@@ -19,6 +20,14 @@ DEFAULTS = {
     "last_data_check": 0,      # 上次检查数据更新的时间戳
     "last_wallpaper_date": "", # 已缓存壁纸对应的 Bing 日期（YYYYMMDD）
 }
+
+
+def duration_seconds(cfg: dict) -> float:
+    """每条停留时长（秒）：duration_seconds 优先，回退 duration_minutes；最小 10 秒。"""
+    v = cfg.get("duration_seconds")
+    if not isinstance(v, (int, float)) or v <= 0:
+        v = float(cfg.get("duration_minutes", 10)) * 60.0
+    return max(10.0, float(v))
 
 
 def normalize_sources(cfg: dict) -> dict:

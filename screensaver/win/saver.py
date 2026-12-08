@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import bing, book, config, render  # noqa: E402
 
 FOOTER = "高性价比人生指南 · 每日更新"
-FADE_FRAMES, FADE_INTERVAL_MS = 24, 40
+FADE_FRAMES, FADE_INTERVAL_MS = 18, 33  # 兼容旧名（覆盖动画帧参数）
 
 
 def ensure_entries(cfg, wait_seconds=25):
@@ -52,10 +52,10 @@ def placeholder_entry():
             "section_title": "", "section_no": 0}
 
 
-def _render_at(entry, size, cfg, wp):
+def _render_at(entry, size, cfg, wp, draw_text=True):
     try:
         return render.render_slide(entry, size, cfg, wp.get("path") if wp else None,
-                                   show_clock=True, footer=FOOTER)
+                                   show_clock=True, footer=FOOTER, draw_text=draw_text)
     except Exception:
         return render.fallback_background(size)
 
@@ -111,6 +111,12 @@ def run_screensaver(cfg):
     def pre_render_next():
         state["next_index"] = pick_next_index()
         state["next_slide"] = _render_at(state["entries"][state["next_index"]], (w, h), cfg, wp)
+        # 无文字底图：覆盖动画时新图先滑入，文字再淡入
+        state["next_base"] = _render_at(state["entries"][state["next_index"]], (w, h),
+                                        cfg, wp, draw_text=False)
+
+    COVER_FRAMES, COVER_INTERVAL_MS = 18, 33
+    TEXT_FADE_FRAMES, TEXT_FADE_INTERVAL_MS = 8, 50
 
     def start_next_slide():
         state["index"] = state["next_index"]
@@ -121,35 +127,64 @@ def run_screensaver(cfg):
         state["shown_since"] = time.time()
         threading.Thread(target=pre_render_next, daemon=True).start()
 
-    def start_fade():
-        frm, to = state["slide"], state.get("next_slide")
+    def start_cover():
+        """PPT 覆盖动画：新画面从屏幕底部升起覆盖旧画面，随后文字淡入。"""
+        to = state.get("next_slide")
+        base = state.get("next_base")
         if to is None:
             pre_render_next()
-            to = state["next_slide"]
+            to = state.get("next_slide")
+            base = state.get("next_base")
             if to is None:
                 return
-        state["fading"] = True
-        for i in range(1, FADE_FRAMES + 1):
-            def frame(a, f=frm, t=to):
-                try:
-                    show(Image.blend(f, t, a))
-                except Exception:
-                    pass
-            root.after(i * FADE_INTERVAL_MS, frame, i / FADE_FRAMES)
-        root.after(FADE_FRAMES * FADE_INTERVAL_MS + FADE_INTERVAL_MS, finish_fade)
+        state["covering"] = True
+        new_photo = ImageTk.PhotoImage(to)
+        base_photo = ImageTk.PhotoImage(base) if base is not None else new_photo
+        old_photo = state["photo"]
+        item_new = canvas.create_image(0, h, anchor="nw", image=base_photo)
+        state["cover_photo"] = base_photo  # 防止被 GC
 
-    def finish_fade():
-        state["fading"] = False
-        state["shown_since"] = time.time()
-        start_next_slide()
+        def cover_step(k, item=new_photo, bphoto=base_photo, iphoto=item_new):
+            try:
+                y = h * (1.0 - k / COVER_FRAMES)
+                canvas.coords(iphoto, 0, y)
+                if k >= COVER_FRAMES:
+                    # 覆盖完成：文字淡入（无文字底图 → 完整画面逐帧混合）
+                    canvas.itemconfigure(iphoto, image=bphoto)
+                    for j in range(1, TEXT_FADE_FRAMES + 1):
+                        def tfade(a, item2=iphoto, b2=bphoto, f2=new_photo):
+                            try:
+                                mixed = Image.blend(b2, f2, a)
+                                photo2 = ImageTk.PhotoImage(mixed)
+                                state["cover_photo"] = photo2
+                                canvas.itemconfigure(item2, image=photo2)
+                            except Exception:
+                                pass
+                        root.after(j * TEXT_FADE_INTERVAL_MS, tfade, j / TEXT_FADE_FRAMES)
+            except Exception:
+                pass
+
+        for k in range(1, COVER_FRAMES + 1):
+            root.after(k * COVER_INTERVAL_MS, cover_step, k)
+        root.after(COVER_FRAMES * COVER_INTERVAL_MS + TEXT_FADE_FRAMES * TEXT_FADE_INTERVAL_MS
+                   + 100, finish_cover, item_new)
+
+    def finish_cover(item_new):
+        state["covering"] = False
+        state["next_base"] = None
+        start_next_slide()  # 先把底层帧换成新画面
+        try:
+            canvas.delete(item_new)  # 再删除覆盖层，避免闪回旧帧
+        except Exception:
+            pass
 
     def on_tick():
-        if not state["fading"]:
+        if not state.get("covering"):
             # 到点换下一条
-            if time.time() - state["shown_since"] >= cfg.get("duration_minutes", 10) * 60:
+            if time.time() - state["shown_since"] >= config.duration_seconds(cfg):
                 if state.get("next_slide") is None:
                     pre_render_next()
-                start_fade()
+                start_cover()
             # 时钟变化则整帧重绘（背景带缓存，开销很小）
             minute = time.strftime("%H:%M")
             if minute != state["clock_minute"] and state["slide"] is not None:
@@ -188,7 +223,9 @@ def run_screensaver(cfg):
 # ---------------------------------------------------------------- 预览小窗（/p）
 
 def run_preview(cfg, hwnd):
-    from PIL import ImageTk
+    """显示属性里的预览小窗：与 mac 预览行为对齐——10 秒换一条（覆盖动画 +
+    文字淡入）、随机/顺序跟随配置、时钟每分钟刷新。"""
+    from PIL import Image, ImageTk
 
     rect = ctypes.wintypes.RECT()
     ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect))
@@ -196,13 +233,117 @@ def run_preview(cfg, hwnd):
 
     entries = ensure_entries(cfg, wait_seconds=10) or [placeholder_entry()]
     wp = bing.get_wallpaper(cfg)
-    img = _render_at(random.choice(entries), (w, h), cfg, wp)
 
     root = tk.Tk()
     root.title("LiveBetter Preview")
     root.geometry("%dx%d+0+0" % (w, h))
-    photo = ImageTk.PhotoImage(img)
-    tk.Label(root, image=photo, borderwidth=0, bg="black").pack()
+    canvas = tk.Canvas(root, width=w, height=h, highlightthickness=0, bg="black")
+    canvas.pack(fill="both", expand=True)
+    item = canvas.create_image(0, 0, anchor="nw")
+
+    state = {
+        # 显示顺序：默认随机起始，顺序模式从第一条开始
+        "index": random.randrange(len(entries)) if cfg.get("shuffle", True) else 0,
+        "slide": None,          # 当前完整帧
+        "photo": None,          # 当前 PhotoImage
+        "covering": False,
+        "shown_since": time.time(),
+        "clock_minute": None,
+        "next_index": None,
+        "next_full": None,      # 下一帧完整画面
+        "next_base": None,      # 下一帧无文字底图（文字淡入用）
+    }
+
+    def show(img):
+        state["photo"] = ImageTk.PhotoImage(img)
+        canvas.itemconfigure(item, image=state["photo"])
+
+    def pick_next_index():
+        n = len(entries)
+        if n <= 1:
+            return 0
+        # 显示顺序：shuffle=随机换（避免重复），否则顺序轮播
+        if cfg.get("shuffle", True):
+            return (state["index"] + 1 + random.randrange(n - 1)) % n
+        return (state["index"] + 1) % n
+
+    def pre_render_next():
+        e = entries[state["next_index"]]
+        state["next_full"] = _render_at(e, (w, h), cfg, wp)
+        state["next_base"] = _render_at(e, (w, h), cfg, wp, draw_text=False)
+
+    COVER_FRAMES, COVER_IV = 10, 40        # 覆盖动画（小窗帧数少一点）
+    TEXT_FRAMES, TEXT_IV = 6, 80           # 文字淡入
+    PREVIEW_SECS = 10                      # 预览固定 10 秒换一条
+
+    def start_cover():
+        if state.get("covering") or state.get("next_full") is None:
+            return
+        state["covering"] = True
+        to, base = state["next_full"], state["next_base"]
+        new_photo = ImageTk.PhotoImage(to)
+        base_photo = ImageTk.PhotoImage(base) if base is not None else new_photo
+        state["photo"] = new_photo   # 防 GC
+        state["base_photo"] = base_photo
+        item_new = canvas.create_image(0, h, anchor="nw", image=base_photo)
+
+        def step(k):
+            try:
+                if k <= COVER_FRAMES:
+                    # 覆盖：新画面从底部升起
+                    canvas.coords(item_new, 0, h * (1.0 - k / COVER_FRAMES))
+                elif k <= COVER_FRAMES + TEXT_FRAMES:
+                    # 文字淡入：无文字底图 → 完整画面逐帧混合
+                    a = (k - COVER_FRAMES) / TEXT_FRAMES
+                    mixed = ImageTk.PhotoImage(Image.blend(base, to, a))
+                    state["base_photo"] = mixed
+                    canvas.itemconfigure(item_new, image=mixed)
+                else:
+                    canvas.delete(item_new)
+                    finish_cover()
+                    return
+                root.after(TEXT_IV, step, k + 1)
+            except Exception:
+                finish_cover()
+
+        root.after(COVER_IV, step, 1)
+
+    def finish_cover():
+        state["covering"] = False
+        state["index"] = state["next_index"]
+        state["slide"] = state["next_full"]
+        state["next_index"] = state["next_full"] = state["next_base"] = None
+        state["clock_minute"] = time.strftime("%H:%M")
+        state["shown_since"] = time.time()
+        show(state["slide"])  # 底层帧换成新画面，避免删除覆盖层时闪回旧帧
+        threading.Thread(target=pre_render_next, daemon=True).start()
+
+    def on_tick():
+        try:
+            if not state["covering"]:
+                if time.time() - state["shown_since"] >= PREVIEW_SECS:
+                    if state.get("next_full") is None:
+                        state["next_index"] = pick_next_index()
+                        pre_render_next()
+                    start_cover()
+                # 时钟变化则整帧重绘（小窗渲染开销很小）
+                minute = time.strftime("%H:%M")
+                if (minute != state["clock_minute"] and state["slide"] is not None
+                        and not state["covering"]):
+                    state["clock_minute"] = minute
+                    state["slide"] = _render_at(entries[state["index"]], (w, h), cfg, wp)
+                    show(state["slide"])
+        except Exception:
+            pass
+        root.after(500, on_tick)
+
+    # 首帧同步渲染，后台预渲染下一帧
+    state["slide"] = _render_at(entries[state["index"]], (w, h), cfg, wp)
+    state["clock_minute"] = time.strftime("%H:%M")
+    show(state["slide"])
+    state["next_index"] = pick_next_index()
+    threading.Thread(target=pre_render_next, daemon=True).start()
+    root.after(500, on_tick)
     try:
         ctypes.windll.user32.SetParent(root.winfo_id(), hwnd)
     except Exception:

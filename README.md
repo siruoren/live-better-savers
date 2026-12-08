@@ -106,7 +106,8 @@ Windows：`%APPDATA%\LiveBetter\config.json`）：
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `sources` | book 启用 / laws 关闭 | 条目级开关与章节勾选：book 为 `{enabled, sections}`；laws 增加按部归组 `groups: {法律短名: {enabled, sections}}`（空 sections = 该条目全部显示），旧版扁平配置自动兼容 |
-| `duration_minutes` | 10 | 每条建议停留时长（分钟） |
+| `duration_minutes` | 10（兼容旧字段） | 每条停留时长（分钟） |
+| `duration_seconds` | 600 | 每条停留时长（秒），最小 10 秒，优先于 `duration_minutes` |
 | `blur_radius` | 12（约 20%） | 背景高斯模糊强度（上限 60px） |
 | `dim` | 0.45 | 背景压暗程度 0~1 |
 | `shuffle` | true | 条目显示顺序：true=随机，false=按顺序轮播 |
