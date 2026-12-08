@@ -2,6 +2,12 @@
 name: update-books
 
 on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+    branches:
+      - '**'
   schedule:
     - cron: "0 17 * * *"   # UTC 17:00 = 北京时间次日 01:00
   workflow_dispatch: {}     # 支持手动触发
