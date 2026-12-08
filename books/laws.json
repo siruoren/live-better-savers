@@ -1,7 +1,9 @@
 {
- "updated": 1796710068.0686562,
- "source": "jsdelivr",
+ "updated": 1796717045,
+ "source": "upstream",
+ "gitflow_updated": 1796717045,
  "repo": "risshun/Chinese_Laws",
+ "laws": 10,
  "sections": [
   {
    "no": 1000,
@@ -9507,7 +9509,5 @@
     }
    ]
   }
- ],
- "laws": 10,
- "gitflow_updated": 1796709863
+ ]
 }
