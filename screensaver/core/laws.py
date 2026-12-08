@@ -18,23 +18,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import book, config  # noqa: E402  复用 fetch_text/镜像回退
 
-LAWS_REPO = "risshun/Chinese_Laws"
-LAW_DIRS = ("宪法", "基本法律", "非基本法律")
-
-# 目录列表 API 失败时的兜底清单（来自仓库 README，2026-12 现行版本）
-FALLBACK_FILES = [
-    "宪法/八二宪法（现行）.md",
-    "基本法律/中华人民共和国民法典.md",
-    "基本法律/民事诉讼法2021.md",
-    "基本法律/国籍法.md",
-    "非基本法律/中华人民共和国劳动法.md",
-    "非基本法律/中华人民共和国劳动合同法.md",
-    "非基本法律/中华人民共和国出境入境管理法.md",
-    "非基本法律/中华人民共和国涉外民事关系法律适用法.md",
-    "非基本法律/中华人民共和国反垄断法.md",
-    "非基本法律/中华人民共和国企业破产法.md",
-]
-
 HEADING_RE = re.compile(r"^#{1,3}\s*第([一二三四五六七八九十百千零]+)(编|章)\s*(.*)$")
 ARTICLE_RE = re.compile(r"^\*\*(第[一二三四五六七八九十百千零]+条)\*\*(.*)$")
 LAW_TITLE_RE = re.compile(r"^#\s+(.+)$")
@@ -42,6 +25,8 @@ MAX_DESC = 200
 
 # 本仓库 books/ 目录的整包镜像（gitflow 每日定时从上游更新后提交）
 MIRROR_REPO = "siruoren/live-better-savers"
+# 上游法律数据仓库（抓取逻辑在 scripts/update_books.py，屏保端不直接访问）
+UPSTREAM_REPO = "risshun/Chinese_Laws"
 
 
 def mirror_urls():
@@ -75,7 +60,7 @@ def _try_mirror(cfg, force=False):
                 pass
         cache = {"updated": remote_ts,
                  "gitflow_updated": float(data.get("gitflow_updated") or remote_ts),
-                 "source": "repo-mirror", "repo": data.get("repo", LAWS_REPO),
+                 "source": "repo-mirror", "repo": data.get("repo", UPSTREAM_REPO),
                  "laws": data.get("laws", 0), "sections": secs}
         tmp = config.LAWS_CACHE_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
@@ -83,46 +68,6 @@ def _try_mirror(cfg, force=False):
         return True
     except Exception:
         return False
-
-
-def raw_law_urls(path: str):
-    enc = book.urllib.parse.quote(path)
-    return [
-        "https://cdn.jsdelivr.net/gh/%s@master/%s" % (LAWS_REPO, enc),
-        "https://fastly.jsdelivr.net/gh/%s@master/%s" % (LAWS_REPO, enc),
-        "https://raw.githubusercontent.com/%s/master/%s" % (LAWS_REPO, enc),
-    ]
-
-
-def list_law_files(proxy="", retries=3):
-    """枚举三个目录下的现行法律 markdown 文件（跳过「已失效」的历史版本）。"""
-    urls = ["https://data.jsdelivr.com/v1/packages/gh/%s@master?structure=flat" % LAWS_REPO]
-    files = []
-    try:
-        text, _ = book.fetch_text(urls, proxy, retries, timeout=20)
-        for f in json.loads(text).get("files", []):
-            name = f.get("name", "")
-            if (name.endswith(".md") and "已失效" not in name
-                    and any("/%s/" % d in name for d in LAW_DIRS)):
-                files.append(name.lstrip("/"))
-    except Exception:
-        pass
-    if not files:
-        # 退化：GitHub API 逐目录列出
-        for d in LAW_DIRS:
-            try:
-                url = ("https://api.github.com/repos/%s/contents/%s"
-                       % (LAWS_REPO, book.urllib.parse.quote(d)))
-                text, _ = book.fetch_text([url], proxy, 1, timeout=15)
-                for f in json.loads(text):
-                    n = str(f.get("name", ""))
-                    if n.endswith(".md") and "已失效" not in n:
-                        files.append("%s/%s" % (d, n))
-            except Exception:
-                continue
-    if not files:
-        files = list(FALLBACK_FILES)
-    return sorted(f for f in files if "已失效" not in f)
 
 
 def _short_law(title: str) -> str:
@@ -211,54 +156,12 @@ def parse_law(text: str, law_index: int = 0):
     return law_title, sections
 
 
-def refresh(cfg, force=False, mirror=True):
-    """抓取并解析全部法律，写 laws.json。全部失败返回 False（不动旧缓存）。
+def refresh(cfg, force=False):
+    """从本仓库 books/laws.json 镜像下载法律并写 laws.json。
 
-    mirror=True 时优先用本仓库 books/laws.json 整包镜像（gitflow 每日更新）；
-    mirror=False 强制走原始上游链路（gitflow 任务自身抓取时用）。"""
-    if mirror and _try_mirror(cfg, force=force):
-        return True
-    proxy, retries = cfg.get("proxy", ""), cfg.get("retries", 3)
-    files = list_law_files(proxy, retries)
-    if not files:
-        return False
-
-    def grab(path):
-        text, src = book.fetch_text(raw_law_urls(path), proxy, retries)
-        return path, text, src
-
-    all_sections, source, n_laws = [], "", 0
-    # 节号必须跨刷新稳定：法律索引按文件路径顺序确定分配
-    order = {p: i for i, p in enumerate(sorted(files))}
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = {pool.submit(grab, p): p for p in files}
-        for fut in as_completed(futures):
-            path = futures[fut]
-            try:
-                _path, text, src = fut.result()
-            except Exception:
-                continue
-            source = source or ("jsdelivr" if "jsdelivr" in src
-                                else "github" if "githubusercontent" in src else src)
-            try:
-                law_title, secs = parse_law(text, law_index=order[path])
-            except Exception:
-                continue
-            if not secs:
-                continue
-            n_laws += 1
-            all_sections.extend(secs)
-
-    if not all_sections:
-        return False
-    all_sections.sort(key=lambda s: s.get("no", 0))
-    cache = {"updated": time.time(), "source": source or "github",
-             "repo": LAWS_REPO, "sections": all_sections, "laws": n_laws}
-    tmp = config.LAWS_CACHE_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(config.LAWS_CACHE_PATH)
-    return True
+    镜像由 gitflow 每日定时任务从上游更新后提交（上游地址在 scripts/update_books.py）。
+    本地缓存不比镜像旧 → 跳过；镜像不可用 → 返回 False（保留旧缓存）。"""
+    return _try_mirror(cfg, force=force)
 
 
 def load_laws_cache():

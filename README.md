@@ -147,16 +147,18 @@ Windows：`%APPDATA%\LiveBetter\config.json`）：
 
 ### 屏保端下载与更新判断
 
-- 屏保运行时**优先从本仓库镜像下载**这两份 JSON（raw.githubusercontent.com /
-  jsdelivr 多源容灾），失败才回退到上游仓库逐文件抓取
+- 屏保端**只从本仓库镜像下载**这两份 JSON（raw.githubusercontent.com /
+  jsdelivr 多源容灾）；上游仓库的地址仅在 `scripts/update_books.py` 中维护，
+  gitflow 任务用它抓取上游，屏保不直接访问上游
 - 镜像 JSON 中的 `updated` / `gitflow_updated` 用于判断本地缓存是否需要更新：
   本地缓存时间 ≥ 镜像时间 → 跳过（不重复下载）；镜像更新 → 直接替换本地缓存
 
 ## 数据源与解析口径
 
-- 人生指南：上游仓库 `book/*.md`，镜像回退顺序见 [core/book.py](screensaver/core/book.py)；
+- 人生指南：上游仓库 `book/*.md`（地址见 [scripts/update_books.py](scripts/update_books.py)）；
   解析口径与上游 `build.py` 的 `parse()/parse_tags()/COST_W/ratio_of` 保持一致，
-  上游改动时需同步
+  上游改动时需同步（解析函数也在该脚本中）
 - 法律：`risshun/Chinese_Laws` master 分支（宪法/基本法律/非基本法律），
-  `**第N条**` 为条目，编/章为大类；目录 API 失败时回退内置文件清单
+  `**第N条**` 为条目，编/章为大类；解析在 [core/laws.py](screensaver/core/laws.py)
+  的 `parse_law`，目录枚举/兜底清单在 `scripts/update_books.py`
 - 壁纸：Bing 官方 `HPImageArchive` 接口（cn.bing.com / www.bing.com）

@@ -1,13 +1,8 @@
 # -*- coding: utf-8 -*-
-"""数据下载与解析：多镜像回退 + 代理 + 指数退避重试，缓存为 entries.json。
+"""人生指南数据下载：只从本仓库 books/better-life.json 整包镜像下载并缓存。
 
-数据源（按顺序回退）：
-  1. cdn.jsdelivr.net / fastly.jsdelivr.net（gh/eternity4719/HowToLiveBetter@main）
-  2. raw.githubusercontent.com（main / master）
-  3. 本仓库 GitHub Pages 产物 cdyforever.github.io/how-to-live-better/index.html（兜底）
-
-解析口径照抄仓库 build.py 的 parse()/parse_tags()/COST_W/ratio_of（L62-L129），
-上游或 build.py 改动时需同步。
+镜像由 gitflow 每日定时任务（scripts/update_books.py，上游地址在该脚本内维护）
+从原始上游抓取后提交；屏保端用 updated/gitflow_updated 判断本地缓存是否需要更新。
 """
 import json
 import re
@@ -15,24 +10,11 @@ import sys
 import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import config  # noqa: E402
-
-UPSTREAM = "eternity4719/HowToLiveBetter"
-PAGES_URL = "https://cdyforever.github.io/how-to-live-better/index.html"
-
-# 与 build.py L63-68 完全一致的口径
-COST_W = {
-    "钱": {"0": 0, "少": 1, "多": 2},
-    "时间": {"少": 0, "中": 1, "多": 2},
-    "毅力": {"否": 0, "些": 1, "是": 2},
-}
-RATIO_ORDER = {"极高": 0, "高": 1, "一般": 2}
 
 
 # ---------------------------------------------------------------- 下载底层
@@ -68,139 +50,6 @@ def fetch_text(urls, proxy="", retries=3, timeout=20):
 
 # 本仓库 books/ 目录的整包镜像（gitflow 每日定时从上游更新后提交）
 MIRROR_REPO = "siruoren/live-better-savers"
-
-
-def raw_urls(path: str, branches=("main", "master")):
-    """同一文件在多个镜像上的候选地址，越靠前越优先。"""
-    enc = urllib.parse.quote(path)
-    return [
-        "https://cdn.jsdelivr.net/gh/%s@main/%s" % (UPSTREAM, enc),
-        "https://fastly.jsdelivr.net/gh/%s@main/%s" % (UPSTREAM, enc),
-        *("https://raw.githubusercontent.com/%s/%s/%s" % (UPSTREAM, b, enc) for b in branches),
-    ]
-
-
-def list_book_files(proxy="", retries=3):
-    """枚举上游 book/ 目录下的 markdown 文件名（如 book/01-睡眠.md）。"""
-    listing_urls = [
-        "https://data.jsdelivr.com/v1/packages/gh/%s@main?structure=flat" % UPSTREAM,
-    ]
-    files = []
-    try:
-        text, _src = fetch_text(listing_urls, proxy, retries)
-        for f in json.loads(text).get("files", []):
-            name = f.get("name", "")
-            if re.match(r"^/book/[0-9][0-9]-.*\.md$", name):
-                files.append(name.lstrip("/"))
-    except Exception:
-        pass
-
-    if not files:  # 列表 API 失败：退化成逐个探测 01..40
-        probe = ["book/%02d.md" % n for n in range(1, 41)]
-
-        def ok(path):
-            try:
-                fetch_text(raw_urls(path), proxy, 1, timeout=10)
-                return path
-            except Exception:
-                return None
-
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            for hit in pool.map(ok, probe):
-                if hit:
-                    files.append(hit)
-    return sorted(files)
-
-
-# ---------------------------------------------------------------- 解析
-# 以下三个函数照抄 build.py L78-L129 的口径
-
-def _parse_md(text):
-    """解析上游单节 markdown，返回 (节标题, 条目列表)。"""
-    title, entries, cur = "", [], None
-    for ln in text.split("\n"):
-        m = re.match(r"^#\s+(.*)$", ln)
-        if m and not title:
-            title = re.sub(r"^\d+\.\s*", "", m.group(1).strip())  # 「1. 不要早死」→「不要早死」
-            continue
-        m = re.match(r"^###\s+(\d+)\.\s*(.*)$", ln)
-        if m:
-            cur = {"no": int(m.group(1)), "title": m.group(2).strip(),
-                   "tags_raw": None, "fields": {}, "last": None}
-            entries.append(cur)
-            continue
-        if cur is None:
-            continue
-        mt = re.match(r"^<!--\s*成本标签:\s*(.*?)\s*-->", ln)
-        if mt:
-            cur["tags_raw"] = mt.group(1)
-            continue
-        mf = re.match(r"^-\s*(成本|说人话|收益|证据等级|来源|备注)：(.*)$", ln)
-        if mf:
-            cur["last"] = mf.group(1)
-            cur["fields"][mf.group(1)] = mf.group(2).strip()
-            continue
-        if not ln.strip():
-            cur["last"] = None
-            continue
-        if cur["last"]:
-            cur["fields"][cur["last"]] += ln.strip()
-    return title, entries
-
-
-def _parse_tags(raw):
-    if not raw:
-        return {}
-    return dict(re.findall(r"(钱|时间|毅力|收益|口径)=(\S+)", raw))
-
-
-def ratio_of(t):
-    try:
-        cs = sum(COST_W[k][t[k]] for k in ("钱", "时间", "毅力"))
-    except KeyError:
-        return None
-    lv = t.get("收益")
-    if lv == "大":
-        return "极高" if cs == 0 else ("高" if cs <= 2 else "一般")
-    if lv == "中" and cs == 0:
-        return "高"
-    return "一般"
-
-
-def _clean(s):
-    """去掉 markdown 行内语法与链接，只留可读文本。"""
-    s = re.sub(r"<https?://[^\s]+>", "", s or "")
-    s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)
-    s = re.sub(r"https?://[^\s，。；）)]+", "", s)
-    s = s.replace("**", "").replace("\\", "").strip()
-    return s
-
-
-# ---------------------------------------------------------------- Pages 兜底
-
-def _parse_pages(html_text):
-    """从本仓库 GitHub Pages 的 index.html 解析卡片（build.py render_entry 的产物）。"""
-    sections = []
-    # 每节是 <section id="sec-NN"> ... <h2>标题</h2>
-    for sm in re.finditer(r"<section[^>]*>(.*?)</section>", html_text, re.S):
-        body = sm.group(1)
-        hm = re.search(r"<h2[^>]*>(.*?)</h2>", body, re.S)
-        if not hm:
-            continue
-        sec_title = re.sub(r"<[^>]+>", "", hm.group(1)).strip()
-        entries = []
-        for cm in re.finditer(
-                r'<article class="card"[^>]*data-grade="([^"]*)"[^>]*data-ratio="([^"]*)"[^>]*>'
-                r'.*?<h3>(.*?)</h3>.*?<p class="plain">(.*?)</p>', body, re.S):
-            grade, ratio, title, plain = cm.groups()
-            title = _clean(re.sub(r"<[^>]+>", "", title))
-            plain = _clean(re.sub(r"<[^>]+>", "", plain))
-            if title:
-                entries.append({"title": title, "desc": plain, "grade": grade or "?",
-                                "ratio": ratio if ratio in RATIO_ORDER else None})
-        if entries:
-            sections.append({"title": sec_title, "entries": entries})
-    return sections
 
 
 # ---------------------------------------------------------------- 缓存与刷新
@@ -247,75 +96,12 @@ def mirror_urls():
     ]
 
 
-def refresh(cfg, force=False, mirror=True):
-    """下载全书并写 entries.json。成功返回 True；数据源全挂返回 False（不动旧缓存）。
+def refresh(cfg, force=False):
+    """从本仓库 books/better-life.json 镜像下载人生指南并写 entries.json。
 
-    mirror=True 时优先用本仓库 books/better-life.json 整包镜像（gitflow 每日
-    定时更新）；mirror=False 强制走原始上游链路（gitflow 任务自身抓取时用）。"""
-    if mirror and _try_mirror(cfg, force=force):
-        return True
-    proxy, retries = cfg.get("proxy", ""), cfg.get("retries", 3)
-    sections, source = [], ""
-
-    try:
-        files = list_book_files(proxy, retries)
-        if files:
-            def grab(path):
-                text, src = fetch_text(raw_urls(path), proxy, retries)
-                return path, text, src
-
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                futures = {pool.submit(grab, p): p for p in files}
-                got = {}
-                for fut in as_completed(futures):
-                    try:
-                        p, text, src = fut.result()
-                        got[p] = (text, src)
-                    except Exception:
-                        pass
-            if got:
-                first_src = next(iter(got.values()))[1]
-                source = ("jsdelivr" if "jsdelivr" in first_src
-                          else "github" if "githubusercontent" in first_src else first_src)
-                for path in sorted(got):
-                    sec_title, entries = _parse_md(got[path][0])
-                    if not entries:
-                        continue
-                    items = []
-                    for e in entries:
-                        t = _parse_tags(e["tags_raw"])
-                        items.append({
-                            "no": e["no"],
-                            "title": _clean(e["title"]),
-                            "desc": _clean(e["fields"].get("说人话", ""))
-                                    or _clean(e["fields"].get("收益", "")),
-                            "grade": (e["fields"].get("证据等级") or "?").strip()[:1],
-                            "ratio": ratio_of(t),
-                        })
-                    m = re.match(r"book/(\d+)-", path)
-                    sections.append({"no": int(m.group(1)) if m else 0,
-                                     "title": sec_title or path, "entries": items})
-    except Exception:
-        pass
-
-    if not sections:  # markdown 链路全挂 → GitHub Pages 兜底
-        try:
-            text, src = fetch_text([PAGES_URL], proxy, retries)
-            for i, sec in enumerate(_parse_pages(text), 1):
-                sec["no"] = i
-                sections.append(sec)
-            source = "github-pages"
-        except Exception:
-            return False
-
-    sections.sort(key=lambda s: s.get("no", 0))
-    cache = {"updated": time.time(), "source": source, "sections": sections}
-    tmp = config.CACHE_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(config.CACHE_PATH)
-    cfg["last_data_check"] = time.time()
-    config.save(cfg)
-    return True
+    镜像由 gitflow 每日定时任务从上游更新后提交（上游地址在 scripts/update_books.py）。
+    本地缓存不比镜像旧 → 跳过；镜像不可用 → 返回 False（保留旧缓存）。"""
+    return _try_mirror(cfg, force=force)
 
 
 def refresh_if_stale(cfg, max_age_seconds=86400):
