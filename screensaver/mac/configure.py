@@ -11,7 +11,8 @@ import threading
 import time
 
 from AppKit import (NSApp, NSBackingStoreBuffered, NSBezelStyleRounded, NSButton,
-                    NSButtonTypeMomentaryPushIn, NSButtonTypeSwitch, NSColor, NSFont,
+                    NSButtonTypeMomentaryPushIn, NSButtonTypeRadio,
+                    NSButtonTypeSwitch, NSColor, NSFont,
                     NSOffState, NSOnState, NSPopUpButton, NSSlider, NSScrollView,
                     NSTextAlignmentLeft, NSTextField, NSTitledWindowMask, NSView,
                     NSWindow)
@@ -52,7 +53,7 @@ def _label(parent, text, x, y_top, w, h=20, size=13, gray=False):
 
 
 def _button(parent, title, action, target, x, y_top, w, h, kind="push"):
-    """kind: push=圆角按钮 / link=无边框文字按钮 / checkbox=勾选框"""
+    """kind: push=圆角按钮 / link=无边框文字按钮 / checkbox=勾选框 / radio=单选框"""
     btn = NSButton.alloc().initWithFrame_(((0, 0), (w, h)))
     btn.setTitle_(title)
     btn.setTarget_(target)
@@ -62,6 +63,7 @@ def _button(parent, title, action, target, x, y_top, w, h, kind="push"):
     else:
         btn.setBordered_(False)
     btn.setButtonType_(NSButtonTypeSwitch if kind == "checkbox"
+                       else NSButtonTypeRadio if kind == "radio"
                        else NSButtonTypeMomentaryPushIn)
     return _place(parent, btn, x, y_top, w, h)
 
@@ -141,7 +143,16 @@ class SheetController(NSObject):
         self.dur_popup.addItemsWithTitles_(["%d 分钟" % d for d in durations])
         self.dur_popup.selectItemAtIndex_(durations.index(cur))
         self._durations = durations
-        _label(content, "分钟后随机换下一条", 190, 482, 220, size=12, gray=True)
+        _label(content, "分钟后换下一条", 190, 482, 130, size=12, gray=True)
+
+        # 显示顺序单选框（随机 / 顺序）
+        self.shuffle = bool(self.cfg.get("shuffle", True))
+        self.radio_shuffle = _button(content, "随机", "noopRadio:", self,
+                                     330, 480, 60, 20, kind="radio")
+        self.radio_order = _button(content, "顺序", "noopRadio:", self,
+                                   390, 480, 60, 20, kind="radio")
+        self.radio_shuffle.setState_(NSOnState if self.shuffle else NSOffState)
+        self.radio_order.setState_(NSOffState if self.shuffle else NSOnState)
 
         # 背景模糊（y_top 516）
         _label(content, "背景模糊", 20, 516, 70)
@@ -149,10 +160,10 @@ class SheetController(NSObject):
         _place(content, self.blur_slider, 90, 514, 240, 24)
         self.blur_slider.setMinValue_(0)
         self.blur_slider.setMaxValue_(60)
-        self.blur_slider.setIntValue_(int(self.cfg.get("blur_radius", 24)))
+        self.blur_slider.setIntValue_(int(self.cfg.get("blur_radius", 12)))
         self.blur_slider.setTarget_(self)
         self.blur_slider.setAction_("blurChanged:")
-        self.blur_label = _label(content, str(int(self.cfg.get("blur_radius", 24))), 340, 516, 40)
+        self.blur_label = _label(content, str(int(self.cfg.get("blur_radius", 12))), 340, 516, 40)
 
         # 代理与重试（y_top 552）
         _label(content, "代理地址", 20, 552, 70)
@@ -270,6 +281,7 @@ class SheetController(NSObject):
         key = self.entry_btn_keys.get(sender)
         if key is not None:
             self.entry_state[key] = sender.state() == NSOnState
+            self._save_sources_now()  # 勾选状态实时保存
 
     def toggleEntry_(self, sender):
         """点击条目名称：展开/收起该条目的章节编辑区（勾选状态原样保留）。"""
@@ -295,12 +307,43 @@ class SheetController(NSObject):
         for btn, (k, _no) in self.child_btn_keys.items():
             if k == key:
                 btn.setState_(NSOnState if on else NSOffState)
+        self._save_sources_now()  # 勾选状态实时保存
 
     def childToggle_(self, sender):
         """章节勾选框：记录状态（展开/收起重建后不丢失）。"""
         kn = self.child_btn_keys.get(sender)
         if kn is not None:
             self.child_state.setdefault(kn[0], {})[kn[1]] = sender.state() == NSOnState
+            self._save_sources_now()  # 勾选状态实时保存
+
+    def noopRadio_(self, sender):
+        pass  # 单选框互斥由 AppKit 处理，保存时读取状态
+
+    def _sources_from_state(self):
+        """从条目树状态生成 sources 配置（保存与实时保存共用）。"""
+        book_secs = sorted(no for no, on in self.child_state.get("book", {}).items()
+                           if on)
+        groups = {}
+        for key, children in self.child_state.items():
+            if key == "book":
+                continue
+            groups[key] = {
+                "enabled": bool(self.entry_state.get(key)),
+                "sections": sorted(no for no, on in children.items() if on),
+            }
+        return {
+            "book": {"enabled": bool(self.entry_state.get("book")),
+                     "sections": book_secs},
+            "laws": {"enabled": any(g["enabled"] for g in groups.values()),
+                     "sections": [], "groups": groups},
+        }
+
+    def _save_sources_now(self):
+        """勾选状态实时保存：只写 sources，不影响面板上其余未保存的设置。"""
+        disk = config.load()
+        disk["sources"] = self._sources_from_state()
+        disk["sections"] = disk["sources"]["book"]["sections"]  # 兼容旧字段
+        config.save(disk)
 
     def blurChanged_(self, sender):
         self.blur_label.setStringValue_(str(int(sender.intValue())))
@@ -358,23 +401,10 @@ class SheetController(NSObject):
         self.cfg["blur_radius"] = int(self.blur_slider.intValue())
         self.cfg["proxy"] = str(self.proxy_field.stringValue()).strip()
         self.cfg["retries"] = self.retry_popup.indexOfSelectedItem() + 1
-        # 条目树 → sources：章节勾选无条件保存（条目不勾选也保留上次编辑状态）
-        book_secs = sorted(no for no, on in self.child_state.get("book", {}).items() if on)
-        groups = {}
-        for key, children in self.child_state.items():
-            if key == "book":
-                continue
-            groups[key] = {
-                "enabled": bool(self.entry_state.get(key)),
-                "sections": sorted(no for no, on in children.items() if on),
-            }
-        self.cfg["sources"] = {
-            "book": {"enabled": bool(self.entry_state.get("book")),
-                     "sections": book_secs},
-            "laws": {"enabled": any(g["enabled"] for g in groups.values()),
-                     "sections": [], "groups": groups},
-        }
-        self.cfg["sections"] = book_secs  # 兼容旧字段
+        self.cfg["shuffle"] = bool(self.radio_shuffle.state() == NSOnState)
+        self.cfg["sources"] = self._sources_from_state()
+        self.cfg["sections"] = self.cfg["sources"]["book"]["sections"]  # 兼容旧字段
+        config.save(self.cfg)
         config.save(self.cfg)
         self._close()
         self.saver_view.sheetDidClose()

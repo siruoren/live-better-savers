@@ -79,7 +79,8 @@ def run_screensaver(cfg):
 
     state = {
         "entries": entries,
-        "index": random.randrange(len(entries)),
+        # 显示顺序：默认随机起始，顺序模式从第一条开始
+        "index": random.randrange(len(entries)) if cfg.get("shuffle", True) else 0,
         "slide": None,        # 当前 PIL 图
         "photo": None,        # 当前 PhotoImage
         "next_index": None,
@@ -100,7 +101,12 @@ def run_screensaver(cfg):
 
     def pick_next_index():
         n = len(state["entries"])
-        return (state["index"] + 1 + random.randrange(n - 1)) % n if n > 1 else 0
+        if n <= 1:
+            return 0
+        # 显示顺序：shuffle=随机换（避免重复），否则顺序轮播
+        if cfg.get("shuffle", True):
+            return (state["index"] + 1 + random.randrange(n - 1)) % n
+        return (state["index"] + 1) % n
 
     def pre_render_next():
         state["next_index"] = pick_next_index()

@@ -304,7 +304,11 @@ class SlidesView(NSView):
 
     def _saver_pick_first(self):
         if self._saver_entries:
-            self._saver_index = random.randrange(len(self._saver_entries))
+            # 显示顺序：默认随机起始，顺序模式从第一条开始
+            if not self._saver_cfg.get("shuffle", True):
+                self._saver_index = 0
+            else:
+                self._saver_index = random.randrange(len(self._saver_entries))
             self._saver_show_entry(self._saver_entries[self._saver_index])
         else:
             self._saver_show_entry(render_fallback_entry())
@@ -314,7 +318,11 @@ class SlidesView(NSView):
         if not entries:
             return
         n = len(entries)
-        self._saver_index = (self._saver_index + 1 + random.randrange(max(1, n - 1))) % n
+        # 显示顺序：shuffle=随机换（避免重复），否则顺序轮播
+        if self._saver_cfg.get("shuffle", True):
+            self._saver_index = (self._saver_index + 1 + random.randrange(max(1, n - 1))) % n
+        else:
+            self._saver_index = (self._saver_index + 1) % n
         entry = entries[self._saver_index]
         if fade:
             self._saver_fading = True

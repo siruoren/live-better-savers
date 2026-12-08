@@ -106,7 +106,7 @@ static NSImage *LBWallpaperImage(NSBundle *bundle) {
 @class SheetState;
 
 #define SHEET_W 480.0
-#define SHEET_H 560.0
+#define SHEET_H 590.0
 
 // 薄壳所在 bundle（ScreenSaverView 无 bundle 属性，用类反查）
 #define LBBundle() [NSBundle bundleForClass:[LiveBetterSaverView class]]
@@ -115,10 +115,25 @@ static NSTextField *LBLabelProxy(CGFloat size);
 
 #pragma mark - 设置窗口状态
 
+// 翻转文档视图：滚动区初始位置 = 列表顶部
+@interface LBFlippedView : NSView
+@end
+
 @interface SheetState : NSObject
 @property (nonatomic, weak) LiveBetterSaverView *owner;
 @property (nonatomic, strong) NSWindow *window;
-@property (nonatomic, strong) NSMapTable *checks;           // NSButton → 节号（强引用，键不可拷贝）
+// 条目树状态：key = "book" 或法律部名（状态存这里，展开/收起重建控件不丢失）
+@property (nonatomic, strong) NSMutableArray *model;             // [{key,name,secs:[{no,title,count}]}]
+@property (nonatomic, strong) NSMutableSet *expanded;            // 展开的条目 key
+@property (nonatomic, strong) NSMutableDictionary *entryState;   // key → @(启用)
+@property (nonatomic, strong) NSMutableDictionary *masterState;  // key → @(全选框勾选)
+@property (nonatomic, strong) NSMutableDictionary *childState;   // key → {no: @(勾选)}
+// 当前可见控件 → 状态键的映射（仅回调定位用；NSButton 不支持 NSCopying，用 NSMapTable）
+@property (nonatomic, strong) NSMapTable *nameBtns;     // NSButton → key
+@property (nonatomic, strong) NSMapTable *entryBtns;    // NSButton → key
+@property (nonatomic, strong) NSMapTable *masterBtns;   // NSButton → key
+@property (nonatomic, strong) NSMapTable *childBtns;    // NSButton → {key,no}
+@property (nonatomic, strong) NSScrollView *scroll;
 @property (nonatomic, strong) NSPopUpButton *duration;
 @property (nonatomic, strong) NSArray *durations;
 @property (nonatomic, strong) NSTextField *proxyField;
@@ -126,10 +141,10 @@ static NSTextField *LBLabelProxy(CGFloat size);
 @property (nonatomic, strong) NSSlider *blur;
 @property (nonatomic, strong) NSTextField *blurPct;
 @property (nonatomic, strong) NSTextField *hintField;
-@property (nonatomic, strong) NSButton *chkBook;
-@property (nonatomic, strong) NSButton *chkLaws;
-@property (nonatomic, strong) NSPopUpButton *srcPopup;
-@property (nonatomic, copy) NSString *currentSrc;   // 列表正在编辑的数据源 "book"/"laws"
+@property (nonatomic, strong) NSButton *updateBtn;
+@property (nonatomic, strong) NSButton *radioShuffle;   // 显示顺序：随机
+@property (nonatomic, strong) NSButton *radioOrder;     // 显示顺序：顺序
+@property (nonatomic, assign) BOOL shuffleMode;
 @property (nonatomic, strong) NSDictionary *cfg;
 - (instancetype)initWithOwner:(LiveBetterSaverView *)owner;
 - (NSWindow *)buildWindow;
@@ -183,9 +198,14 @@ static NSTextField *LBLabelProxy(CGFloat size);
     if (!d) d = @{};
     NSMutableDictionary *cfg = [NSMutableDictionary dictionary];
     cfg[@"sections"] = d[@"sections"] ?: @[];
+    // 完整读回 sources（settings 保存的条目树勾选），预览按其过滤
+    cfg[@"sources"] = [d[@"sources"] isKindOfClass:[NSDictionary class]]
+                      ? d[@"sources"] : @{};
     cfg[@"duration_minutes"] = d[@"duration_minutes"] ?: @10;
     cfg[@"proxy"] = d[@"proxy"] ?: @"";
     cfg[@"retries"] = d[@"retries"] ?: @3;
+    cfg[@"blur_radius"] = d[@"blur_radius"] ?: @12;
+    cfg[@"shuffle"] = d[@"shuffle"] ?: @YES;  // YES=随机 NO=顺序
     return cfg;
 }
 
@@ -208,17 +228,31 @@ static NSTextField *LBLabelProxy(CGFloat size);
                                      inDirectory:@"data"]);
 }
 
-// 载入一个数据源的节与条目：按 cfg.sources[key] 的 enabled/sections 过滤
+// 节标题 → 部名（组名）：「民法典 · 第一编 总则」→「民法典」；无「·」则整名
+static NSString *LBLawGroupOf(NSString *title) {
+    if (!title.length) return @"";
+    NSRange r = [title rangeOfString:@"·"];
+    if (r.location == NSNotFound || r.location == 0) return title;
+    return [[title substringToIndex:r.location]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+}
+
+// 载入一个数据源：节元数据始终全部加入（设置窗口树形列表需要），
+// 条目按 cfg.sources[key] 过滤——book 用 enabled/sections；
+// laws 在 groups 非空时按部过滤（组内 sections 为空 = 该部全部显示）
 - (void)takeSource:(NSDictionary *)data srcKey:(NSString *)key {
-    NSDictionary *sources = self.cfg[@"sources"];
-    NSDictionary *scfg = [sources isKindOfClass:[NSDictionary class]]
-                         ? (sources[key] ?: @{}) : @{};
+    NSDictionary *sources = [self.cfg[@"sources"] isKindOfClass:[NSDictionary class]]
+                            ? self.cfg[@"sources"] : @{};
+    NSDictionary *scfg = [sources[key] isKindOfClass:[NSDictionary class]]
+                         ? sources[key] : @{};
     BOOL enabled = YES;
     if ([scfg[@"enabled"] isKindOfClass:[NSNumber class]])
         enabled = [scfg[@"enabled"] boolValue];
-    if (!enabled) return;
+    NSDictionary *groups = [scfg[@"groups"] isKindOfClass:[NSDictionary class]]
+                           ? scfg[@"groups"] : @{};
     NSArray *wanted = [scfg[@"sections"] isKindOfClass:[NSArray class]]
                       ? scfg[@"sections"] : @[];
+    BOOL useGroups = ([key isEqualToString:@"laws"] && groups.count > 0);
     NSMutableArray *meta = [self.sections mutableCopy] ?: [NSMutableArray array];
     self.sections = meta;
     for (NSDictionary *sec in data[@"sections"] ?: @[]) {
@@ -231,7 +265,21 @@ static NSTextField *LBLabelProxy(CGFloat size);
         }
         [meta addObject:@{@"no": no, @"title": sec[@"title"] ?: @"",
                           @"count": count, @"src": key}];
-        if (wanted.count && ![wanted containsObject:no]) continue;
+        BOOL secEnabled = enabled;
+        if (useGroups) {
+            NSDictionary *g = [groups[LBLawGroupOf(sec[@"title"])]
+                               isKindOfClass:[NSDictionary class]]
+                              ? groups[LBLawGroupOf(sec[@"title"])] : nil;
+            if (!g || ![g[@"enabled"] isKindOfClass:[NSNumber class]]
+                || ![g[@"enabled"] boolValue])
+                continue;
+            NSArray *gw = [g[@"sections"] isKindOfClass:[NSArray class]]
+                          ? g[@"sections"] : @[];
+            if (gw.count && ![gw containsObject:no]) continue;
+        } else {
+            if (!secEnabled) continue;
+            if (wanted.count && ![wanted containsObject:no]) continue;
+        }
         for (NSDictionary *e in sec[@"entries"] ?: @[]) {
             NSMutableDictionary *m = [e mutableCopy];
             m[@"sec"] = sec[@"title"] ?: @"";
@@ -290,8 +338,13 @@ static NSTextField *LBLabelProxy(CGFloat size);
     double minutes = [(NSNumber *)self.cfg[@"duration_minutes"] doubleValue];
     NSTimeInterval limit = self.isPreview ? 10.0 : MAX(60.0, minutes * 60.0);
     if (held >= limit) {
-        self.index = (self.index + 1 + arc4random_uniform((u_int32_t)MAX(1, self.entries.count - 1)))
-                     % (NSInteger)self.entries.count;
+        // 显示顺序：shuffle=随机换（避免重复），否则顺序轮播
+        NSInteger n = (NSInteger)self.entries.count;
+        BOOL shuffle = ![self.cfg[@"shuffle"] isKindOfClass:[NSNumber class]]
+                       || [self.cfg[@"shuffle"] boolValue];
+        self.index = (shuffle && n > 1)
+            ? (self.index + 1 + arc4random_uniform((u_int32_t)(n - 1))) % n
+            : (self.index + 1) % n;
         [self showEntryAtIndex:self.index];
     }
 }
@@ -344,27 +397,49 @@ static NSTextField *LBLabelProxy(CGFloat size);
     NSRect f = self.bounds;
     CGFloat w = f.size.width, h = f.size.height;
     if (w < 2 || h < 2) return;
+    // 系统设置里的小预览块只有约 143x80：文字框按百分比算高度会被裁到看不见，
+    // 小尺寸下只渲染居中标题 + 描述（字号随高度自适应），其余字段不创建
+    BOOL tiny = (h < 150 || w < 240);
 
-    NSTextField *meta = [self LBLabelWithSize:MAX(10, h * 0.020)
-                                        color:[NSColor colorWithWhite:1.0 alpha:0.72]];
-    [meta setFrame:NSMakeRect(w * 0.085, h * 0.62, w * 0.80, h * 0.045)];
-    NSTextField *title = [self LBLabelWithSize:MAX(14, h * 0.060)
+    NSTextField *meta = tiny ? nil : [self LBLabelWithSize:MAX(10, h * 0.020)
+                                                     color:[NSColor colorWithWhite:1.0 alpha:0.72]];
+    if (!tiny) {
+        [meta setFrame:NSMakeRect(w * 0.085, h * 0.62, w * 0.80, h * 0.045)];
+    }
+    NSTextField *title = [self LBLabelWithSize:MAX(tiny ? 9 : 14, h * (tiny ? 0.16 : 0.060))
                                          color:[NSColor colorWithWhite:1.0 alpha:0.97]];
-    title.font = [NSFont fontWithName:@"PingFangSC-Semibold" size:MAX(14, h * 0.060)]
-                 ?: [NSFont fontWithName:@"PingFangSC-Medium" size:MAX(14, h * 0.060)]
-                 ?: [NSFont boldSystemFontOfSize:MAX(14, h * 0.060)];
-    [title setFrame:NSMakeRect(w * 0.085, h * 0.40, w * 0.80, h * 0.20)];
-    NSTextField *desc = [self LBLabelWithSize:MAX(10, h * 0.030)
+    title.font = [NSFont fontWithName:@"PingFangSC-Semibold" size:title.font.pointSize]
+                 ?: [NSFont fontWithName:@"PingFangSC-Medium" size:title.font.pointSize]
+                 ?: [NSFont boldSystemFontOfSize:title.font.pointSize];
+    if (tiny) {
+        // 标题最多两行，垂直居中
+        CGFloat th = h * 0.52;
+        [title setFrame:NSMakeRect(w * 0.06, (h - th) / 2 + th * 0.12, w * 0.88, th)];
+        title.alignment = NSTextAlignmentCenter;
+    } else {
+        [title setFrame:NSMakeRect(w * 0.085, h * 0.40, w * 0.80, h * 0.20)];
+    }
+    NSTextField *desc = [self LBLabelWithSize:MAX(tiny ? 7 : 10, h * (tiny ? 0.085 : 0.030))
                                         color:[NSColor colorWithWhite:1.0 alpha:0.80]];
-    [desc setFrame:NSMakeRect(w * 0.085, h * 0.16, w * 0.80, h * 0.24)];
-    NSTextField *clock = [self LBLabelWithSize:MAX(9, h * 0.020)
-                                         color:[NSColor colorWithWhite:1.0 alpha:0.55]];
-    [clock setFrame:NSMakeRect(w * 0.085, h * 0.05, w * 0.3, h * 0.04)];
-    NSTextField *credit = [self LBLabelWithSize:MAX(9, h * 0.018)
-                                          color:[NSColor colorWithWhite:1.0 alpha:0.42]];
-    credit.alignment = NSTextAlignmentRight;
-    [credit setFrame:NSMakeRect(w * 0.085, h * 0.03, w * 0.80, h * 0.035)];
-    [credit setStringValue:@"高性价比人生指南 · 每日更新"];
+    if (tiny) {
+        [desc setFrame:NSMakeRect(w * 0.06, h * 0.06, w * 0.88, h * 0.30)];
+        desc.alignment = NSTextAlignmentCenter;
+        desc.lineBreakMode = NSLineBreakByTruncatingTail;
+    } else {
+        [desc setFrame:NSMakeRect(w * 0.085, h * 0.16, w * 0.80, h * 0.24)];
+    }
+    NSTextField *clock = tiny ? nil : [self LBLabelWithSize:MAX(9, h * 0.020)
+                                                      color:[NSColor colorWithWhite:1.0 alpha:0.55]];
+    if (!tiny) {
+        [clock setFrame:NSMakeRect(w * 0.085, h * 0.05, w * 0.3, h * 0.04)];
+    }
+    NSTextField *credit = tiny ? nil : [self LBLabelWithSize:MAX(9, h * 0.018)
+                                                       color:[NSColor colorWithWhite:1.0 alpha:0.42]];
+    if (!tiny) {
+        credit.alignment = NSTextAlignmentRight;
+        [credit setFrame:NSMakeRect(w * 0.085, h * 0.03, w * 0.80, h * 0.035)];
+        [credit setStringValue:@"高性价比人生指南 · 每日更新"];
+    }
 
     self.metaField = meta; self.titleField = title; self.descField = desc;
     self.clockField = clock; self.creditField = credit;
@@ -378,7 +453,7 @@ static NSTextField *LBLabelProxy(CGFloat size);
     if (!self.viewsBuilt) return;
     if (!self.entries.count) {
         [self.titleField setStringValue:@"好好生活"];
-        [self.descField setStringValue:@"正在获取最新内容……"];
+        [self.descField setStringValue:@"未勾选任何内容条目，请在「屏幕保护程序选项…」中勾选"];
         return;
     }
     NSDictionary *e = self.entries[i % (NSInteger)self.entries.count];
@@ -450,6 +525,10 @@ static NSTextField *LBLabelProxy(CGFloat size);
 
 #pragma mark - 设置窗口实现
 
+@implementation LBFlippedView
+- (BOOL)isFlipped { return YES; }
+@end
+
 @implementation SheetState
 
 - (instancetype)initWithOwner:(LiveBetterSaverView *)owner {
@@ -457,10 +536,73 @@ static NSTextField *LBLabelProxy(CGFloat size);
     if (self) {
         self.owner = owner;
         self.cfg = owner.cfg;
-        self.checks = [NSMapTable strongToStrongObjectsMapTable];
+        self.expanded = [NSMutableSet set];
+        self.entryState = [NSMutableDictionary dictionary];
+        self.masterState = [NSMutableDictionary dictionary];
+        self.childState = [NSMutableDictionary dictionary];
         self.durations = @[@1, @5, @10, @15, @20, @30, @45, @60];
+        [self buildModelAndState];
     }
     return self;
+}
+
+// 构建条目树模型（人生指南 + 各部法律并列为顶层条目）并从已保存配置初始化勾选状态
+- (void)buildModelAndState {
+    self.model = [NSMutableArray array];
+    NSMutableArray *bookSecs = [NSMutableArray array];
+    NSMutableDictionary *grouped = [NSMutableDictionary dictionary];
+    NSMutableArray *order = [NSMutableArray array];
+    for (NSDictionary *sec in self.owner.sections) {
+        if ([sec[@"src"] isEqualToString:@"book"]) {
+            [bookSecs addObject:sec];
+            continue;
+        }
+        NSString *g = LBLawGroupOf(sec[@"title"]);
+        if (!g.length) g = @"未命名";
+        if (!grouped[g]) {
+            grouped[g] = [NSMutableArray array];
+            [order addObject:g];
+        }
+        [grouped[g] addObject:sec];
+    }
+    [self.model addObject:@{@"key": @"book", @"name": @"人生指南", @"secs": bookSecs}];
+    for (NSString *g in order)
+        [self.model addObject:@{@"key": g, @"name": g, @"secs": grouped[g]}];
+
+    NSDictionary *sources = [self.cfg[@"sources"] isKindOfClass:[NSDictionary class]]
+                            ? self.cfg[@"sources"] : @{};
+    NSDictionary *bookSrc = [sources[@"book"] isKindOfClass:[NSDictionary class]]
+                            ? sources[@"book"] : @{};
+    NSDictionary *lawsSrc = [sources[@"laws"] isKindOfClass:[NSDictionary class]]
+                            ? sources[@"laws"] : @{};
+    NSDictionary *groups = [lawsSrc[@"groups"] isKindOfClass:[NSDictionary class]]
+                           ? lawsSrc[@"groups"] : @{};
+    NSArray *legacy = [lawsSrc[@"sections"] isKindOfClass:[NSArray class]]
+                      ? lawsSrc[@"sections"] : @[];
+    for (NSDictionary *e in self.model) {
+        NSString *key = e[@"key"];
+        BOOL on;
+        NSArray *saved;
+        if ([key isEqualToString:@"book"]) {
+            on = [bookSrc[@"enabled"] isKindOfClass:[NSNumber class]]
+                 ? [bookSrc[@"enabled"] boolValue] : YES;
+            saved = [bookSrc[@"sections"] isKindOfClass:[NSArray class]]
+                    ? bookSrc[@"sections"] : @[];
+        } else {
+            NSDictionary *g = [groups[key] isKindOfClass:[NSDictionary class]]
+                              ? groups[key] : nil;
+            on = (g && [g[@"enabled"] isKindOfClass:[NSNumber class]])
+                 ? [g[@"enabled"] boolValue] : NO;
+            saved = (g && [g[@"sections"] isKindOfClass:[NSArray class]])
+                    ? g[@"sections"] : legacy;  // 旧扁平配置按节号精确对应到各部
+        }
+        self.entryState[key] = @(on);
+        self.masterState[key] = @(NO);  // 全选框默认未勾选
+        NSMutableDictionary *kids = [NSMutableDictionary dictionary];
+        for (NSDictionary *s in e[@"secs"])
+            kids[s[@"no"]] = @([saved containsObject:s[@"no"]]);
+        self.childState[key] = kids;
+    }
 }
 
 - (NSRect)rectAtTop:(CGFloat)yTop left:(CGFloat)left width:(CGFloat)w height:(CGFloat)h {
@@ -478,58 +620,25 @@ static NSTextField *LBLabelProxy(CGFloat size);
     NSView *c = win.contentView;
 
     NSTextField *lbl = LBLabelProxy(13);
-    lbl.stringValue = @"内容来源（勾选启用；列表编辑该源的大类，不勾选大类 = 全部）";
-    [lbl setFrame:[self rectAtTop:14 left:20 width:430 height:20]];
+    lbl.stringValue = @"内容条目（勾选启用；点击名称展开章节，不勾选章节 = 全部显示）";
+    [lbl setFrame:[self rectAtTop:14 left:20 width:440 height:20]];
     [c addSubview:lbl];
 
-    // 来源行：两个源开关 + 当前编辑的下拉
-    NSDictionary *sources = [self.cfg[@"sources"] isKindOfClass:[NSDictionary class]]
-                            ? self.cfg[@"sources"] : @{};
-    self.chkBook = [[NSButton alloc] initWithFrame:NSZeroRect];
-    self.chkBook.title = @"人生指南";
-    self.chkBook.buttonType = NSButtonTypeSwitch;
-    self.chkBook.bezelStyle = NSBezelStyleRounded;
-    [self.chkBook setFrame:[self rectAtTop:40 left:20 width:90 height:24]];
-    [self.chkBook setState:([(sources[@"book"] ?: @{})[@"enabled"] isKindOfClass:[NSNumber class]]
-                            ? ([sources[@"book"][@"enabled"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff)
-                            : NSControlStateValueOn)];
-    [c addSubview:self.chkBook];
-    self.chkLaws = [[NSButton alloc] initWithFrame:NSZeroRect];
-    self.chkLaws.title = @"法律法规";
-    self.chkLaws.buttonType = NSButtonTypeSwitch;
-    self.chkLaws.bezelStyle = NSBezelStyleRounded;
-    [self.chkLaws setFrame:[self rectAtTop:40 left:110 width:90 height:24]];
-    [self.chkLaws setState:([(sources[@"laws"] ?: @{})[@"enabled"] isKindOfClass:[NSNumber class]]
-                            ? ([sources[@"laws"][@"enabled"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff)
-                            : NSControlStateValueOff)];
-    [c addSubview:self.chkLaws];
-    lbl = LBLabelProxy(12);
-    lbl.stringValue = @"编辑";
-    [lbl setFrame:[self rectAtTop:44 left:230 width:32 height:16]];
-    [c addSubview:lbl];
-    self.srcPopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect];
-    [self.srcPopup setFrame:[self rectAtTop:40 left:262 width:120 height:26]];
-    [self.srcPopup addItemWithTitle:@"人生指南"];
-    [self.srcPopup addItemWithTitle:@"法律法规"];
-    [self.srcPopup selectItemAtIndex:0];
-    self.srcPopup.target = self; self.srcPopup.action = @selector(sourceSwitched:);
-    [c addSubview:self.srcPopup];
-    self.currentSrc = @"book";
-
-    // 节勾选列表（滚动区）：yTop 64 → 364
+    // 条目树（滚动区）：yTop 40 → 400
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
-    [scroll setFrame:[self rectAtTop:64 left:20 width:W - 40 height:300]];
+    [scroll setFrame:[self rectAtTop:40 left:20 width:W - 40 height:360]];
     scroll.hasVerticalScroller = YES;
     scroll.borderType = NSBezelBorder;
-    [self populateListIntoScroll:scroll];
+    self.scroll = scroll;
+    [self rebuildList];
     [c addSubview:scroll];
 
     lbl = LBLabelProxy(13);
     lbl.stringValue = @"每条显示";
-    [lbl setFrame:[self rectAtTop:378 left:20 width:70 height:20]];
+    [lbl setFrame:[self rectAtTop:412 left:20 width:70 height:20]];
     [c addSubview:lbl];
     self.duration = [[NSPopUpButton alloc] initWithFrame:NSZeroRect];
-    [self.duration setFrame:[self rectAtTop:376 left:90 width:100 height:26]];
+    [self.duration setFrame:[self rectAtTop:410 left:90 width:100 height:26]];
     NSNumber *cur = self.cfg[@"duration_minutes"];
     for (NSNumber *d in self.durations)
         [self.duration addItemWithTitle:[NSString stringWithFormat:@"%@ 分钟", d]];
@@ -538,115 +647,265 @@ static NSTextField *LBLabelProxy(CGFloat size);
     [self.duration selectItemAtIndex:idx];
     [c addSubview:self.duration];
 
+    // 显示顺序单选框（随机 / 顺序）
+    self.radioShuffle = [[NSButton alloc] initWithFrame:NSZeroRect];
+    self.radioShuffle.title = @"随机";
+    self.radioShuffle.buttonType = NSButtonTypeRadio;
+    self.radioShuffle.bordered = NO;
+    [self.radioShuffle setFrame:[self rectAtTop:412 left:210 width:64 height:20]];
+    self.radioShuffle.target = self; self.radioShuffle.action = @selector(orderModeChanged:);
+    [c addSubview:self.radioShuffle];
+    self.radioOrder = [[NSButton alloc] initWithFrame:NSZeroRect];
+    self.radioOrder.title = @"顺序";
+    self.radioOrder.buttonType = NSButtonTypeRadio;
+    self.radioOrder.bordered = NO;
+    [self.radioOrder setFrame:[self rectAtTop:412 left:274 width:64 height:20]];
+    self.radioOrder.target = self; self.radioOrder.action = @selector(orderModeChanged:);
+    [c addSubview:self.radioOrder];
+    self.shuffleMode = ![self.cfg[@"shuffle"] isKindOfClass:[NSNumber class]]
+                       || [self.cfg[@"shuffle"] boolValue];
+    [self.radioShuffle setState:self.shuffleMode ? NSControlStateValueOn : NSControlStateValueOff];
+    [self.radioOrder setState:self.shuffleMode ? NSControlStateValueOff : NSControlStateValueOn];
+
     lbl = LBLabelProxy(13);
     lbl.stringValue = @"代理地址";
-    [lbl setFrame:[self rectAtTop:408 left:20 width:70 height:20]];
+    [lbl setFrame:[self rectAtTop:442 left:20 width:70 height:20]];
     [c addSubview:lbl];
     self.proxyField = [[NSTextField alloc] initWithFrame:NSZeroRect];
-    [self.proxyField setFrame:[self rectAtTop:406 left:90 width:280 height:24]];
+    [self.proxyField setFrame:[self rectAtTop:440 left:90 width:280 height:24]];
     self.proxyField.placeholderString = @"http://127.0.0.1:7890，留空用系统代理";
     self.proxyField.stringValue = self.cfg[@"proxy"] ?: @"";
     [c addSubview:self.proxyField];
 
     lbl = LBLabelProxy(13);
     lbl.stringValue = @"重试";
-    [lbl setFrame:[self rectAtTop:438 left:20 width:70 height:20]];
+    [lbl setFrame:[self rectAtTop:472 left:20 width:70 height:20]];
     [c addSubview:lbl];
     self.retries = [[NSPopUpButton alloc] initWithFrame:NSZeroRect];
-    [self.retries setFrame:[self rectAtTop:436 left:90 width:80 height:26]];
+    [self.retries setFrame:[self rectAtTop:470 left:90 width:80 height:26]];
     for (int i = 1; i <= 10; i++)
         [self.retries addItemWithTitle:[NSString stringWithFormat:@"%d", i]];
     NSInteger retries = [(NSNumber *)self.cfg[@"retries"] intValue];
     [self.retries selectItemAtIndex:MAX(0, retries - 1)];
     [c addSubview:self.retries];
 
-    // 背景模糊（百分比 ↔ 半径：0-100% ↔ 0-60px）
+    // 背景模糊（百分比 ↔ 半径：0-100% ↔ 0-60px，默认 20%）
     lbl = LBLabelProxy(13);
     lbl.stringValue = @"背景模糊";
-    [lbl setFrame:[self rectAtTop:468 left:20 width:70 height:20]];
+    [lbl setFrame:[self rectAtTop:502 left:20 width:70 height:20]];
     [c addSubview:lbl];
     self.blur = [[NSSlider alloc] initWithFrame:NSZeroRect];
-    [self.blur setFrame:[self rectAtTop:468 left:90 width:280 height:22]];
+    [self.blur setFrame:[self rectAtTop:502 left:90 width:280 height:22]];
     self.blur.minValue = 0; self.blur.maxValue = 100;
     self.blur.continuous = YES;
     self.blur.target = self; self.blur.action = @selector(blurChanged:);
     [c addSubview:self.blur];
     self.blurPct = LBLabelProxy(12);
-    [self.blurPct setFrame:[self rectAtTop:468 left:W - 70 width:50 height:20]];
+    [self.blurPct setFrame:[self rectAtTop:502 left:W - 70 width:50 height:20]];
     [c addSubview:self.blurPct];
     double radius = [(NSNumber *)self.cfg[@"blur_radius"] doubleValue];
-    if (radius <= 0) radius = 24;
+    if (radius <= 0) radius = 12;
     self.blur.doubleValue = radius / 0.6;
     self.blurPct.stringValue = [NSString stringWithFormat:@"%d%%",
                                 (int)lround(self.blur.doubleValue)];
 
+    // 提示文字独占一行，避免与按钮重叠、挡住点击
+    self.hintField = LBLabelProxy(11);
+    self.hintField.textColor = NSColor.secondaryLabelColor;
+    [self.hintField setFrame:[self rectAtTop:530 left:20 width:W - 40 height:16]];
+    self.hintField.stringValue = @"";
+    [c addSubview:self.hintField];
+
     NSButton *ok = [[NSButton alloc] initWithFrame:NSZeroRect];
     ok.title = @"保存"; ok.bezelStyle = NSBezelStyleRounded; ok.keyEquivalent = @"\r";
-    [ok setFrame:[self rectAtTop:500 left:W - 92 width:72 height:30]];
+    [ok setFrame:[self rectAtTop:556 left:W - 92 width:72 height:30]];
     ok.target = self; ok.action = @selector(saveTapped:);
     [c addSubview:ok];
     NSButton *cancel = [[NSButton alloc] initWithFrame:NSZeroRect];
     cancel.title = @"取消"; cancel.bezelStyle = NSBezelStyleRounded;
     cancel.keyEquivalent = @"\e";
-    [cancel setFrame:[self rectAtTop:500 left:W - 172 width:72 height:30]];
+    [cancel setFrame:[self rectAtTop:556 left:W - 172 width:72 height:30]];
     cancel.target = self; cancel.action = @selector(cancelTapped:);
     [c addSubview:cancel];
 
-    NSButton *upd = [[NSButton alloc] initWithFrame:NSZeroRect];
-    upd.title = @"立即更新数据";
-    upd.bezelStyle = NSBezelStyleRounded;
-    [upd setFrame:[self rectAtTop:500 left:20 width:110 height:30]];
-    upd.target = self; upd.action = @selector(updateTapped:);
-    [c addSubview:upd];
-    self.hintField = LBLabelProxy(11);
-    self.hintField.textColor = NSColor.secondaryLabelColor;
-    [self.hintField setFrame:[self rectAtTop:507 left:140 width:160 height:16]];
-    self.hintField.stringValue = @"";
-    [c addSubview:self.hintField];
+    self.updateBtn = [[NSButton alloc] initWithFrame:NSZeroRect];
+    self.updateBtn.title = [self updateBtnTitle];
+    self.updateBtn.bezelStyle = NSBezelStyleRounded;
+    [self.updateBtn setFrame:[self rectAtTop:556 left:20 width:240 height:30]];
+    self.updateBtn.target = self; self.updateBtn.action = @selector(updateTapped:);
+    [c addSubview:self.updateBtn];
 
     self.window = win;
     return win;
 }
 
-// 按当前编辑的数据源重建大类勾选列表
-- (void)populateListIntoScroll:(NSScrollView *)scroll {
-    CGFloat W = SHEET_W;
-    for (NSView *v in scroll.documentView.subviews)
-        [v removeFromSuperview];
-    self.checks = [NSMapTable strongToStrongObjectsMapTable];
-    NSMutableArray *secs = [NSMutableArray array];
-    for (NSDictionary *sec in self.owner.sections)
-        if ([sec[@"src"] isEqualToString:self.currentSrc])
-            [secs addObject:sec];
-    NSView *list = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, W - 56, MAX(26, secs.count * 26))];
-    CGFloat yy = list.bounds.size.height - 26;
-    NSDictionary *sources = [self.cfg[@"sources"] isKindOfClass:[NSDictionary class]]
-                            ? self.cfg[@"sources"] : @{};
-    id wantedRaw = (sources[self.currentSrc] ?: @{})[@"sections"];
-    NSArray *wanted = [wantedRaw isKindOfClass:[NSArray class]] ? wantedRaw : @[];
-    for (NSDictionary *sec in secs) {
-        NSButton *btn = [[NSButton alloc] initWithFrame:NSMakeRect(4, yy, W - 64, 24)];
-        btn.title = [NSString stringWithFormat:@"%@（%lu 条）",
-                     sec[@"title"],
-                     (unsigned long)[(NSNumber *)sec[@"count"] unsignedLongValue]];
-        btn.buttonType = NSButtonTypeSwitch;
-        btn.bezelStyle = NSBezelStyleRounded;
-        [btn setState:(wanted.count == 0 || [wanted containsObject:sec[@"no"]])
-         ? NSControlStateValueOn : NSControlStateValueOff];
-        [list addSubview:btn];
-        [self.checks setObject:@{@"src": sec[@"src"], @"no": sec[@"no"]} forKey:btn];
-        yy -= 26;
+// 更新按钮标题：附带缓存数据里最新一次的更新时间
+- (NSString *)updateBtnTitle {
+    double latest = 0;
+    for (NSDictionary *c in @[[self.owner loadDataSource], [self.owner loadLawsSource]]) {
+        double t = [c[@"updated"] isKindOfClass:[NSNumber class]]
+                   ? [c[@"updated"] doubleValue] : 0;
+        if (t > latest) latest = t;
     }
-    scroll.documentView = list;
-    [[scroll contentView] scrollToPoint:
-        NSMakePoint(0, MAX(0, list.bounds.size.height - scroll.contentView.bounds.size.height))];
+    if (latest <= 0) return @"立即更新数据";
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"MM-dd HH:mm";
+    return [NSString stringWithFormat:@"立即更新数据（%@）",
+            [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:latest]]];
 }
 
-- (void)sourceSwitched:(id)sender {
-    self.currentSrc = [self.srcPopup indexOfSelectedItem] == 1 ? @"laws" : @"book";
-    for (NSView *v in self.window.contentView.subviews)
-        if ([v isKindOfClass:[NSScrollView class]])
-            [self populateListIntoScroll:(NSScrollView *)v];
+// 重建条目树列表：顶层条目行（启用勾选框 + 名称按钮展开/收起）+ 展开的章节区
+- (void)rebuildList {
+    for (NSView *v in self.scroll.documentView.subviews)
+        [v removeFromSuperview];
+    CGFloat W = SHEET_W, ROW = 24;
+    NSInteger nRows = (NSInteger)self.model.count;
+    for (NSDictionary *e in self.model)
+        if ([self.expanded containsObject:e[@"key"]])
+            nRows += 1 + (NSInteger)((NSArray *)e[@"secs"]).count;
+    LBFlippedView *list = [[LBFlippedView alloc]
+        initWithFrame:NSMakeRect(0, 0, W - 56, MAX(26, nRows * ROW + 8))];
+    self.nameBtns = [NSMapTable strongToStrongObjectsMapTable];
+    self.entryBtns = [NSMapTable strongToStrongObjectsMapTable];
+    self.masterBtns = [NSMapTable strongToStrongObjectsMapTable];
+    self.childBtns = [NSMapTable strongToStrongObjectsMapTable];
+    CGFloat y = 6;
+    for (NSDictionary *e in self.model) {
+        NSString *key = e[@"key"];
+        NSArray *secs = e[@"secs"];
+        unsigned long cnt = 0;
+        for (NSDictionary *s in secs)
+            cnt += [(NSNumber *)s[@"count"] unsignedLongValue];
+        // 条目行：启用勾选框（与章节勾选相互独立）+ 名称按钮（点击展开/收起）
+        NSButton *cb = [[NSButton alloc] initWithFrame:NSZeroRect];
+        cb.title = @"";
+        cb.buttonType = NSButtonTypeSwitch; cb.bezelStyle = NSBezelStyleRounded;
+        cb.target = self; cb.action = @selector(entryToggled:);
+        [cb setFrame:NSMakeRect(4, y, 20, ROW)];
+        cb.state = [self.entryState[key] boolValue]
+                   ? NSControlStateValueOn : NSControlStateValueOff;
+        [list addSubview:cb];
+        [self.entryBtns setObject:key forKey:cb];
+        NSButton *nb = [[NSButton alloc] initWithFrame:NSZeroRect];
+        nb.title = [NSString stringWithFormat:@"%@ %@（%lu 条）",
+                    [self.expanded containsObject:key] ? @"▾" : @"▸",
+                    e[@"name"], cnt];
+        nb.bordered = NO;
+        nb.alignment = NSTextAlignmentLeft;
+        nb.target = self; nb.action = @selector(nameTapped:);
+        [nb setFrame:NSMakeRect(28, y, W - 90, ROW)];
+        [list addSubview:nb];
+        [self.nameBtns setObject:key forKey:nb];
+        y += ROW;
+        if (![self.expanded containsObject:key]) continue;
+        // 章节区：全选/全不选勾选框（勾上 = 全选，取消 = 全不选）
+        NSButton *mb = [[NSButton alloc] initWithFrame:NSZeroRect];
+        mb.title = @"全选";
+        mb.buttonType = NSButtonTypeSwitch; mb.bezelStyle = NSBezelStyleRounded;
+        mb.target = self; mb.action = @selector(masterToggled:);
+        [mb setFrame:NSMakeRect(46, y, W - 130, ROW)];
+        mb.state = [self.masterState[key] boolValue]
+                   ? NSControlStateValueOn : NSControlStateValueOff;
+        [list addSubview:mb];
+        [self.masterBtns setObject:key forKey:mb];
+        y += ROW;
+        for (NSDictionary *s in secs) {
+            NSButton *ccb = [[NSButton alloc] initWithFrame:NSZeroRect];
+            ccb.buttonType = NSButtonTypeSwitch; ccb.bezelStyle = NSBezelStyleRounded;
+            ccb.title = [NSString stringWithFormat:@"%@（%lu 条）",
+                         s[@"title"],
+                         (unsigned long)[(NSNumber *)s[@"count"] unsignedLongValue]];
+            ccb.target = self; ccb.action = @selector(childToggled:);
+            [ccb setFrame:NSMakeRect(64, y, W - 120, ROW)];
+            ccb.state = [self.childState[key][s[@"no"]] boolValue]
+                        ? NSControlStateValueOn : NSControlStateValueOff;
+            [list addSubview:ccb];
+            [self.childBtns setObject:@{@"key": key, @"no": s[@"no"]} forKey:ccb];
+            y += ROW;
+        }
+    }
+    self.scroll.documentView = list;
+    [[self.scroll contentView] scrollToPoint:NSMakePoint(0, 0)];  // 翻转视图：(0,0) = 顶部
+}
+
+- (void)entryToggled:(NSButton *)btn {
+    NSString *key = [self.entryBtns objectForKey:btn];
+    if (key) {
+        self.entryState[key] = @(btn.state == NSControlStateValueOn);
+        [self saveSourcesNow];  // 勾选状态实时保存
+    }
+}
+
+- (void)nameTapped:(NSButton *)btn {
+    // 点击条目名称：展开/收起章节编辑区（勾选状态原样保留）
+    NSString *key = [self.nameBtns objectForKey:btn];
+    if (!key) return;
+    if ([self.expanded containsObject:key]) [self.expanded removeObject:key];
+    else [self.expanded addObject:key];
+    [self rebuildList];
+}
+
+- (void)masterToggled:(NSButton *)mb {
+    NSString *key = [self.masterBtns objectForKey:mb];
+    if (!key) return;
+    BOOL on = (mb.state == NSControlStateValueOn);
+    self.masterState[key] = @(on);
+    NSMutableDictionary *kids = self.childState[key];
+    // 注意：ObjC 字典枚举中赋值会抛「mutated while being enumerated」崩溃，先拷贝键
+    for (NSNumber *no in [kids allKeys])
+        kids[no] = @(on);
+    for (NSButton *b in self.childBtns) {
+        NSDictionary *t = [self.childBtns objectForKey:b];
+        if ([t[@"key"] isEqualToString:key])
+            b.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    [self saveSourcesNow];  // 勾选状态实时保存
+}
+
+- (void)childToggled:(NSButton *)btn {
+    NSDictionary *t = [self.childBtns objectForKey:btn];
+    if (!t) return;
+    NSMutableDictionary *kids = self.childState[t[@"key"]];
+    kids[t[@"no"]] = @(btn.state == NSControlStateValueOn);
+    [self saveSourcesNow];  // 勾选状态实时保存
+}
+
+- (void)orderModeChanged:(id)sender {
+    self.shuffleMode = (sender == self.radioShuffle);
+}
+
+// 从条目树状态生成 sources 配置（保存与实时保存共用）
+- (NSDictionary *)sourcesFromState {
+    NSMutableArray *bookSecs = [NSMutableArray array];
+    NSMutableDictionary *groups = [NSMutableDictionary dictionary];
+    BOOL anyLaw = NO;
+    for (NSDictionary *e in self.model) {
+        NSString *key = e[@"key"];
+        NSMutableDictionary *kids = self.childState[key];
+        NSMutableArray *sel = [NSMutableArray array];
+        for (NSNumber *no in kids)
+            if ([kids[no] boolValue]) [sel addObject:no];
+        if ([key isEqualToString:@"book"]) {
+            bookSecs = sel;
+        } else {
+            groups[key] = @{@"enabled": self.entryState[key] ?: @(NO),
+                            @"sections": sel};
+            if ([self.entryState[key] boolValue]) anyLaw = YES;
+        }
+    }
+    return @{@"book": @{@"enabled": self.entryState[@"book"] ?: @(NO),
+                        @"sections": bookSecs},
+             @"laws": @{@"enabled": @(anyLaw), @"sections": @[], @"groups": groups}};
+}
+
+// 勾选状态实时保存：只写 sources，不打扰面板上其余未保存的设置
+- (void)saveSourcesNow {
+    NSMutableDictionary *cfg = [LBReadConfigLatest() ?: @{} mutableCopy];
+    cfg[@"sources"] = [self sourcesFromState];
+    cfg[@"sections"] = cfg[@"sources"][@"book"][@"sections"];  // 兼容旧字段
+    BOOL ok = LBWriteJSON(cfg, LBConfigPath());
+    if (!ok) ok = LBWriteJSON(cfg, LBContainerConfigPath());
+    LBLog(@"sources saved realtime (ok=%d)", ok);
 }
 
 // 尝试启动独立 helper 进程更新数据（宿主沙箱可能禁止 spawn，失败时给提示）
@@ -693,22 +952,11 @@ static NSTextField *LBLabelProxy(CGFloat size);
     cfg[@"proxy"] = self.proxyField.stringValue;
     cfg[@"retries"] = @(self.retries.indexOfSelectedItem + 1);
     cfg[@"blur_radius"] = @(MAX(0, (int)lround(self.blur.doubleValue * 0.6)));
-    // 双数据源：勾选列表按源归组
-    NSMutableArray *bookSecs = [NSMutableArray array];
-    NSMutableArray *lawsSecs = [NSMutableArray array];
-    for (NSButton *btn in self.checks) {
-        NSDictionary *tag = [self.checks objectForKey:btn];
-        if (!tag || btn.state != NSControlStateValueOn) continue;
-        [(NSMutableArray *)([tag[@"src"] isEqualToString:@"laws"] ? lawsSecs : bookSecs)
-         addObject:tag[@"no"]];
-    }
-    cfg[@"sources"] = @{
-        @"book": @{@"enabled": @(self.chkBook.state == NSControlStateValueOn),
-                   @"sections": bookSecs},
-        @"laws": @{@"enabled": @(self.chkLaws.state == NSControlStateValueOn),
-                   @"sections": lawsSecs},
-    };
-    cfg[@"sections"] = bookSecs;  // 兼容旧字段（只存人生指南的大类）
+    cfg[@"shuffle"] = @(self.shuffleMode);
+    // 条目树 → sources：章节勾选无条件保存（条目不勾选也保留上次编辑状态）
+    NSDictionary *sources = [self sourcesFromState];
+    cfg[@"sources"] = sources;
+    cfg[@"sections"] = sources[@"book"][@"sections"];  // 兼容旧字段（只存人生指南的大类）
     // 沙箱里真实主目录写不进（静默失败），回退容器路径
     BOOL ok = LBWriteJSON(cfg, LBConfigPath());
     NSString *where = @"real-home";
@@ -716,7 +964,7 @@ static NSTextField *LBLabelProxy(CGFloat size);
         ok = LBWriteJSON(cfg, LBContainerConfigPath());
         where = @"container";
     }
-    LBLog(@"config saved=%d at %@ book=%@ laws=%@", ok, where, bookSecs, lawsSecs);
+    LBLog(@"config saved=%d at %@ sources=%@", ok, where, cfg[@"sources"]);
 }
 
 @end

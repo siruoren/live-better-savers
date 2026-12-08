@@ -10,7 +10,9 @@ DEFAULTS = {
     "sections": [],            # 旧版勾选（迁移到 sources.book.sections 后保留兼容）
     "sources": None,           # 双数据源：{book: {enabled, sections}, laws: {...}}；None = 用 DEFAULT_SOURCES
     "duration_minutes": 10,    # 每条建议停留时长（分钟）
-    "blur_radius": 24,         # 背景高斯模糊强度
+    "blur_radius": 12,         # 背景高斯模糊强度（默认 20% = 12px，上限 60px）
+    "dim": 0.45,               # 背景压暗程度 0~1
+    "shuffle": True,           # 条目显示顺序：True=随机 False=顺序
     "dim": 0.45,               # 背景压暗程度 0~1
     "proxy": "",               # 代理地址，如 http://127.0.0.1:7890；空 = 使用系统环境代理
     "retries": 3,              # 下载失败重试轮数

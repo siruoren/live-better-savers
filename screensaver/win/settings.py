@@ -99,13 +99,18 @@ class SettingsWindow:
                                          textvariable=tk.StringVar(
                                              value=str(int(self.cfg.get("duration_minutes", 10)))))
         self.spin_duration.pack(side="left", padx=4)
-        ttk.Label(row1, text="分钟后随机换下一条").pack(side="left")
+        ttk.Label(row1, text="分钟后换下一条").pack(side="left")
+        self.shuffle = bool(self.cfg.get("shuffle", True))
+        ttk.Label(row1, text="    显示顺序").pack(side="left")
+        self.var_shuffle = tk.BooleanVar(value=self.shuffle)
+        ttk.Radiobutton(row1, text="随机", value=True, variable=self.var_shuffle).pack(side="left", padx=4)
+        ttk.Radiobutton(row1, text="顺序", value=False, variable=self.var_shuffle).pack(side="left", padx=4)
 
         row2 = ttk.Frame(box); row2.pack(fill="x", pady=3)
         ttk.Label(row2, text="背景模糊").pack(side="left")
-        self.scale_blur = ttk.Scale(row2, from_=0, to=60, value=self.cfg.get("blur_radius", 24))
+        self.scale_blur = ttk.Scale(row2, from_=0, to=60, value=self.cfg.get("blur_radius", 12))
         self.scale_blur.pack(side="left", fill="x", expand=True, padx=8)
-        self.lbl_blur = ttk.Label(row2, text=str(int(self.cfg.get("blur_radius", 24))), width=4)
+        self.lbl_blur = ttk.Label(row2, text=str(int(self.cfg.get("blur_radius", 12))), width=4)
         self.lbl_blur.pack(side="left")
         self.scale_blur.configure(command=lambda v: self.lbl_blur.configure(text=str(int(float(v)))))
 
@@ -185,7 +190,8 @@ class SettingsWindow:
             # 条目行：启用勾选框 + 名称按钮（点击展开/收起章节编辑区）
             row = ttk.Frame(self.inner)
             row.pack(fill="x", pady=(4, 0))
-            ttk.Checkbutton(row, variable=self.entry_vars[key], width=3).pack(side="left")
+            ttk.Checkbutton(row, variable=self.entry_vars[key], width=3,
+                            command=lambda k=key: self.on_entry_toggle(k)).pack(side="left")
             ttk.Button(row, text="%s %s（%d 条）" % ("▾" if key in self.expanded else "▸",
                                                     name, count),
                        style="Link.TButton",
@@ -201,8 +207,9 @@ class SettingsWindow:
                 no = sec.get("no")
                 ttk.Checkbutton(box, text="%s（%d 条）" % (sec.get("title", no),
                                                          len(sec.get("entries", []))),
-                                variable=self.child_vars[key][no]).pack(anchor="w",
-                                                                       padx=(16, 0), pady=1)
+                                variable=self.child_vars[key][no],
+                                command=lambda k=key, n=no: self.on_child_toggle(k, n)
+                                ).pack(anchor="w", padx=(16, 0), pady=1)
         self.status_var.set(self._status_text())
 
     # ------------------------------------------------------------ 事件
@@ -215,11 +222,46 @@ class SettingsWindow:
             self.expanded.add(key)
         self._refresh_section_list()
 
+    def on_entry_toggle(self, key):
+        """条目启用勾选：实时保存。"""
+        self._save_sources_now()
+
+    def on_child_toggle(self, key, no):
+        """章节勾选：实时保存。"""
+        self._save_sources_now()
+
     def on_master_toggle(self, key):
         """条目章节区的全选/全不选勾选框：勾上 = 全选，取消 = 全不选。"""
         on = bool(self.master_vars[key].get())
         for var in self.child_vars.get(key, {}).values():
             var.set(on)
+        self._save_sources_now()
+
+    def _sources_from_state(self):
+        """从条目树状态生成 sources 配置（保存与实时保存共用）。"""
+        book_secs = sorted(no for no, var in self.child_vars.get(BOOK_KEY, {}).items()
+                           if var.get())
+        groups = {}
+        for key, children in self.child_vars.items():
+            if key == BOOK_KEY:
+                continue
+            groups[key] = {
+                "enabled": bool(self.entry_vars[key].get()),
+                "sections": sorted(no for no, var in children.items() if var.get()),
+            }
+        return {
+            "book": {"enabled": bool(self.entry_vars[BOOK_KEY].get()),
+                     "sections": book_secs},
+            "laws": {"enabled": any(g["enabled"] for g in groups.values()),
+                     "sections": [], "groups": groups},
+        }
+
+    def _save_sources_now(self):
+        """勾选状态实时保存：只写 sources，不影响面板上其余未保存的设置。"""
+        disk = config.load()
+        disk["sources"] = self._sources_from_state()
+        disk["sections"] = disk["sources"]["book"]["sections"]  # 兼容旧字段
+        config.save(disk)
 
     def _sync_tree_state(self):
         """数据更新后同步树形状态：新章节默认不勾，已有章节保留勾选状态。"""
@@ -273,24 +315,9 @@ class SettingsWindow:
             self.cfg["retries"] = max(1, min(10, int(float(self.spin_retries.get()))))
         except ValueError:
             self.cfg["retries"] = 3
-        # 条目树 → sources：章节勾选无条件保存（条目不勾选也保留上次编辑状态）
-        book_secs = sorted(no for no, var in self.child_vars.get(BOOK_KEY, {}).items()
-                           if var.get())
-        groups = {}
-        for key, children in self.child_vars.items():
-            if key == BOOK_KEY:
-                continue
-            groups[key] = {
-                "enabled": bool(self.entry_vars[key].get()),
-                "sections": sorted(no for no, var in children.items() if var.get()),
-            }
-        self.cfg["sources"] = {
-            "book": {"enabled": bool(self.entry_vars[BOOK_KEY].get()),
-                     "sections": book_secs},
-            "laws": {"enabled": any(g["enabled"] for g in groups.values()),
-                     "sections": [], "groups": groups},
-        }
-        self.cfg["sections"] = book_secs  # 兼容旧字段
+        self.cfg["shuffle"] = bool(self.var_shuffle.get())
+        self.cfg["sources"] = self._sources_from_state()
+        self.cfg["sections"] = self.cfg["sources"]["book"]["sections"]  # 兼容旧字段
         config.save(self.cfg)
         self.root.destroy()
 
