@@ -320,20 +320,47 @@ def pick(cfg=None, cache=None, laws_cache=None):
     return pick_entries(cache, cfg, laws_cache)
 
 
+def law_group_of(title: str) -> str:
+    """法律节标题 → 部名（组名）：「民法典 · 第一编 总则」→「民法典」。
+
+    无「·」的标题（无编/章的法律）整个标题即组名。
+    """
+    return (title or "").split("·")[0].strip()
+
+
 def pick_entries(cache, cfg, laws_cache=None):
     """按配置勾选的节过滤条目；未勾选（空）则取该源全部。
 
     数据源开关与勾选来自 cfg["sources"]：
-      {book: {enabled, sections}, laws: {enabled, sections}}
+      {book: {enabled, sections},
+       laws: {enabled, sections, groups: {法律短名: {enabled, sections}}}}
+    laws.groups 非空时按部过滤（组内 sections 为空 = 该部全部显示）；
+    groups 为空沿用旧的扁平 sections 逻辑（旧配置零迁移成本）。
     旧配置（只有顶层 sections）由 config.normalize_sources 迁移。
     """
     sources = config.normalize_sources(cfg or {})
     out = []
 
     def take(cache_data, src_key, sections_key="sections"):
-        if not sources.get(src_key, {}).get("enabled"):
+        src = sources.get(src_key, {})
+        groups = src.get("groups") or {}
+        if src_key == "laws" and groups:
+            for sec in (cache_data or {}).get(sections_key, []):
+                g = groups.get(law_group_of(sec.get("title", "")))
+                if not (g and g.get("enabled")):
+                    continue
+                wanted = set(g.get("sections") or [])
+                no = sec.get("no")
+                if wanted and no not in wanted:
+                    continue
+                for e in sec.get("entries", []):
+                    out.append(dict(e, section_no=no,
+                                    section_title=sec.get("title", ""),
+                                    source=src_key))
             return
-        wanted = set(sources[src_key].get("sections") or [])
+        if not src.get("enabled"):
+            return
+        wanted = set(src.get("sections") or [])
         for sec in (cache_data or {}).get(sections_key, []):
             no = sec.get("no")
             if wanted and no not in wanted:

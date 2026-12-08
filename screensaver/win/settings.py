@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Windows 设置窗口（tkinter）：节勾选、时长、模糊、代理、重试、立即更新。"""
+"""Windows 设置窗口（tkinter）：条目树编辑（人生指南 / 每部法律）、时长、模糊、
+代理、重试、立即更新（按钮显示最新一次数据更新时间）。"""
 import threading
 import time
 import tkinter as tk
@@ -12,7 +13,7 @@ if sys_path not in __import__("sys").path:
 
 from core import book, config, laws  # noqa: E402
 
-SRC_NAMES = {"book": "人生指南", "laws": "法律法规"}
+BOOK_KEY = "book"
 
 
 class SettingsWindow:
@@ -20,8 +21,8 @@ class SettingsWindow:
         self.cfg = cfg
         self.cache = book.load_cache()
         self.laws_cache = laws.load_laws_cache()
-        self.all_vars = {}   # (源, 节号) -> BooleanVar（两源各自保留，切换源不丢勾选）
-        self.current_src = "book"
+        # 条目树状态：key = "book" 或法律短名
+        self.expanded = set()          # 展开的条目 key
         self.updating = False
 
         self.root = tk.Tk()
@@ -29,8 +30,36 @@ class SettingsWindow:
         self.root.geometry("600x680")
         self.root.minsize(540, 600)
         self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
+        style = ttk.Style(self.root)
+        style.configure("Link.TButton", borderwidth=0, relief="flat", padding=0,
+                        foreground="#1a64d8")
+        self._init_tree_state()
         self._build()
         self._refresh_section_list()
+
+    def _init_tree_state(self):
+        """初始化树形勾选状态（BooleanVar 与控件无关，展开/收起重建时不丢失）。"""
+        self.entry_vars = {}           # key → 条目启用 BooleanVar
+        self.master_vars = {}          # key → 全选/全不选 BooleanVar（默认不勾）
+        self.child_vars = {}           # key → {节号: 章节 BooleanVar}
+
+        src = self.cfg.get("sources") if isinstance(self.cfg.get("sources"), dict) else {}
+        book_src = src.get("book") if isinstance(src.get("book"), dict) else {}
+        laws_src = src.get("laws") if isinstance(src.get("laws"), dict) else {}
+        legacy_secs = [s for s in (laws_src.get("sections") or []) if isinstance(s, int)]
+
+        for key, _name, secs in self._entries_model():
+            if key == BOOK_KEY:
+                enabled = bool(book_src.get("enabled", True))
+            else:
+                g = (laws_src.get("groups") or {}).get(key)
+                enabled = bool(g.get("enabled", False)) if isinstance(g, dict) else False
+            self.entry_vars[key] = tk.BooleanVar(value=enabled)
+            self.master_vars[key] = tk.BooleanVar(value=False)  # 全选框默认未勾选
+            saved_secs = self._saved_sections_for(
+                key, book_src if key == BOOK_KEY else laws_src, legacy_secs)
+            self.child_vars[key] = {sec.get("no"): tk.BooleanVar(value=(sec.get("no") in saved_secs))
+                                    for sec in secs}
 
     # ------------------------------------------------------------ UI
 
@@ -41,32 +70,12 @@ class SettingsWindow:
 
         self.status_var = tk.StringVar(value=self._status_text())
         ttk.Label(f_top, textvariable=self.status_var).pack(side="left")
-        self.btn_update = ttk.Button(f_top, text="立即更新数据", command=self.on_update)
+        self.btn_update = ttk.Button(f_top, text=self._update_btn_title(),
+                                     command=self.on_update)
         self.btn_update.pack(side="right")
 
-        ttk.Label(self.root, text="内容来源（勾选启用；下方列表编辑该源的大类，不勾选 = 全部）",
+        ttk.Label(self.root, text="内容条目（勾选启用；点击名称展开章节，不勾选章节 = 全部显示）",
                   padding=(16, 10, 0, 0)).pack(anchor="w")
-        f_src = ttk.Frame(self.root)
-        f_src.pack(fill="x", padx=16)
-        self.sources = self.cfg.get("sources") if isinstance(self.cfg.get("sources"), dict) else {}
-        self.var_book = tk.BooleanVar(value=bool(self._src_cfg("book").get("enabled", True)))
-        self.var_laws = tk.BooleanVar(value=bool(self._src_cfg("laws").get("enabled", False)))
-        ttk.Checkbutton(f_src, text="人生指南", variable=self.var_book,
-                        command=self.on_source_toggle).pack(side="left")
-        ttk.Checkbutton(f_src, text="法律法规", variable=self.var_laws,
-                        command=self.on_source_toggle).pack(side="left", padx=8)
-        ttk.Label(f_src, text="编辑").pack(side="left", padx=(16, 4))
-        self.cmb_src = ttk.Combobox(f_src, values=list(SRC_NAMES.values()),
-                                    state="readonly", width=10)
-        self.cmb_src.current(0)
-        self.cmb_src.bind("<<ComboboxSelected>>", lambda e: self._switch_source())
-        self.cmb_src.pack(side="left")
-
-        ttk.Label(self.root, text="显示的大类（不勾选 = 全部显示）", padding=(16, 6, 0, 2)).pack(anchor="w")
-        f_btns = ttk.Frame(self.root)
-        f_btns.pack(fill="x", padx=16)
-        ttk.Button(f_btns, text="全选", width=8, command=lambda: self._set_all(True)).pack(side="left")
-        ttk.Button(f_btns, text="清空", width=8, command=lambda: self._set_all(False)).pack(side="left", padx=6)
 
         wrap = ttk.Frame(self.root)
         wrap.pack(fill="both", expand=True, padx=16, pady=6)
@@ -121,51 +130,106 @@ class SettingsWindow:
 
     # ------------------------------------------------------------ 数据
 
-    def _src_cfg(self, key):
-        v = self.sources.get(key)
-        return v if isinstance(v, dict) else {}
+    def _latest_updated(self):
+        """两个数据缓存中最新的 updated 时间戳；无数据返回 None。"""
+        ts = [float(c["updated"]) for c in (self.cache, self.laws_cache)
+              if c and c.get("updated")]
+        return max(ts) if ts else None
+
+    def _update_btn_title(self):
+        t = self._latest_updated()
+        if t:
+            return "立即更新数据（%s）" % time.strftime("%m-%d %H:%M", time.localtime(t))
+        return "立即更新数据"
 
     def _status_text(self):
         parts = []
         for cache, label in ((self.cache, "人生指南"), (self.laws_cache, "法律")):
-            if cache and cache.get("sections"):
-                secs = cache.get("sections", [])
+            secs = (cache or {}).get("sections", [])
+            if secs:
                 total = sum(len(s.get("entries", [])) for s in secs)
-                t = time.strftime("%m-%d %H:%M", time.localtime(cache.get("updated", 0)))
-                parts.append("%s %d节/%d条（%s）" % (label, len(secs), total, t))
+                parts.append("%s %d节/%d条" % (label, len(secs), total))
         if not parts:
             return "本地暂无数据，请先「立即更新数据」"
-        return "已缓存 " + "；".join(parts)
+        t = self._latest_updated()
+        if t:
+            return "%s（%s）" % ("；".join(parts),
+                                time.strftime("%m-%d %H:%M", time.localtime(t)))
+        return "；".join(parts)
+
+    def _entries_model(self):
+        """顶层条目模型：[(key, 名称, 节列表)]，key = "book" 或法律短名。"""
+        model = [(BOOK_KEY, "人生指南", (self.cache or {}).get("sections", []))]
+        grouped = {}
+        for sec in (self.laws_cache or {}).get("sections", []):
+            name = book.law_group_of(sec.get("title", "")) or "未命名"
+            grouped.setdefault(name, []).append(sec)
+        for name, secs in grouped.items():
+            model.append((name, name, secs))
+        return model
+
+    def _saved_sections_for(self, key, src_cfg, legacy_secs):
+        """条目 key 对应的已保存章节集合：groups 里有配置用配置，否则用旧扁平列表。"""
+        if key == BOOK_KEY:
+            return set(src_cfg.get("sections") or [])
+        g = (src_cfg.get("groups") or {}).get(key)
+        if g is not None:
+            return set(g.get("sections") or [])
+        return set(legacy_secs)  # 旧扁平配置按节号精确对应到各部
 
     def _refresh_section_list(self):
         for w in self.inner.winfo_children():
             w.destroy()
-        cache = self.laws_cache if self.current_src == "laws" else self.cache
-        selected = set(self._src_cfg(self.current_src).get("sections") or [])
-        for sec in (cache or {}).get("sections", []):
-            no = sec.get("no")
-            key = (self.current_src, no)
-            if key not in self.all_vars:
-                self.all_vars[key] = tk.BooleanVar(value=(no in selected) if selected else False)
-            n = len(sec.get("entries", []))
-            ttk.Checkbutton(self.inner, text="%s（%d 条）" % (sec.get("title", no), n),
-                            variable=self.all_vars[key]).pack(anchor="w", pady=1)
+        for key, name, secs in self._entries_model():
+            count = sum(len(s.get("entries", [])) for s in secs)
+            # 条目行：启用勾选框 + 名称按钮（点击展开/收起章节编辑区）
+            row = ttk.Frame(self.inner)
+            row.pack(fill="x", pady=(4, 0))
+            ttk.Checkbutton(row, variable=self.entry_vars[key], width=3).pack(side="left")
+            ttk.Button(row, text="%s %s（%d 条）" % ("▾" if key in self.expanded else "▸",
+                                                    name, count),
+                       style="Link.TButton",
+                       command=lambda k=key: self.on_toggle_entry(k)).pack(side="left")
+            if key not in self.expanded:
+                continue
+            # 章节编辑区：全选/全不选勾选框（默认未勾选）+ 章节勾选行（缩进）
+            box = ttk.Frame(self.inner)
+            box.pack(fill="x", padx=(36, 0))
+            ttk.Checkbutton(box, text="全选", variable=self.master_vars[key],
+                            command=lambda k=key: self.on_master_toggle(k)).pack(anchor="w")
+            for sec in secs:
+                no = sec.get("no")
+                ttk.Checkbutton(box, text="%s（%d 条）" % (sec.get("title", no),
+                                                         len(sec.get("entries", []))),
+                                variable=self.child_vars[key][no]).pack(anchor="w",
+                                                                       padx=(16, 0), pady=1)
         self.status_var.set(self._status_text())
 
-    def _switch_source(self):
-        self.current_src = "laws" if self.cmb_src.current() == 1 else "book"
-        self._refresh_section_list()
-
-    def on_source_toggle(self):
-        # 切换启用状态后即时刷新列表（未启用的源列表置灰提示）
-        self._refresh_section_list()
-
-    def _set_all(self, on):
-        for (src, _no), var in self.all_vars.items():
-            if src == self.current_src:
-                var.set(on)
-
     # ------------------------------------------------------------ 事件
+
+    def on_toggle_entry(self, key):
+        """点击条目名称：展开/收起章节编辑区（勾选状态原样保留）。"""
+        if key in self.expanded:
+            self.expanded.discard(key)
+        else:
+            self.expanded.add(key)
+        self._refresh_section_list()
+
+    def on_master_toggle(self, key):
+        """条目章节区的全选/全不选勾选框：勾上 = 全选，取消 = 全不选。"""
+        on = bool(self.master_vars[key].get())
+        for var in self.child_vars.get(key, {}).values():
+            var.set(on)
+
+    def _sync_tree_state(self):
+        """数据更新后同步树形状态：新章节默认不勾，已有章节保留勾选状态。"""
+        for key, _name, secs in self._entries_model():
+            if key not in self.entry_vars:
+                self.entry_vars[key] = tk.BooleanVar(value=(key == BOOK_KEY))
+                self.master_vars[key] = tk.BooleanVar(value=False)
+            old = self.child_vars.get(key, {})
+            self.child_vars[key] = {sec.get("no"): old.get(sec.get("no"), tk.BooleanVar(value=False))
+                                    for sec in secs}
 
     def on_update(self):
         if self.updating:
@@ -190,7 +254,8 @@ class SettingsWindow:
         if self._update_result:
             self.cache = book.load_cache()
             self.laws_cache = laws.load_laws_cache()
-            self.all_vars = {}  # 节内容可能变化，重建勾选状态
+            self._sync_tree_state()
+            self.btn_update.configure(text=self._update_btn_title())
             self._refresh_section_list()
         else:
             messagebox.showerror("更新失败", "所有数据源均不可用。\n"
@@ -208,17 +273,24 @@ class SettingsWindow:
             self.cfg["retries"] = max(1, min(10, int(float(self.spin_retries.get()))))
         except ValueError:
             self.cfg["retries"] = 3
-        picked = {}
-        for (src, no), var in self.all_vars.items():
-            if var.get():
-                picked.setdefault(src, []).append(no)
+        # 条目树 → sources：章节勾选无条件保存（条目不勾选也保留上次编辑状态）
+        book_secs = sorted(no for no, var in self.child_vars.get(BOOK_KEY, {}).items()
+                           if var.get())
+        groups = {}
+        for key, children in self.child_vars.items():
+            if key == BOOK_KEY:
+                continue
+            groups[key] = {
+                "enabled": bool(self.entry_vars[key].get()),
+                "sections": sorted(no for no, var in children.items() if var.get()),
+            }
         self.cfg["sources"] = {
-            "book": {"enabled": bool(self.var_book.get()),
-                     "sections": sorted(picked.get("book", []))},
-            "laws": {"enabled": bool(self.var_laws.get()),
-                     "sections": sorted(picked.get("laws", []))},
+            "book": {"enabled": bool(self.entry_vars[BOOK_KEY].get()),
+                     "sections": book_secs},
+            "laws": {"enabled": any(g["enabled"] for g in groups.values()),
+                     "sections": [], "groups": groups},
         }
-        self.cfg["sections"] = sorted(picked.get("book", []))  # 兼容旧字段
+        self.cfg["sections"] = book_secs  # 兼容旧字段
         config.save(self.cfg)
         self.root.destroy()
 

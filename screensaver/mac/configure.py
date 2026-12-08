@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """macOS 屏保设置面板（configureSheet 的原生 AppKit 实现）。
 
-包含：大类勾选、每条时长、背景模糊、代理地址、重试次数、立即更新。
+包含：条目编辑（人生指南 / 每部法律并列为顶层条目，点名称展开章节勾选，
+每个条目章节区有全选/全不选勾选框）、每条时长、背景模糊、代理地址、重试
+次数、立即更新（按钮显示最新一次数据更新时间）。
 保存后回调 view.sheetDidClose() 让屏保重新加载配置与数据。
 布局统一使用「距内容区顶部的距离 y_top」定位（窗口高 620）。
 """
@@ -10,22 +12,34 @@ import time
 
 from AppKit import (NSApp, NSBackingStoreBuffered, NSBezelStyleRounded, NSButton,
                     NSButtonTypeMomentaryPushIn, NSButtonTypeSwitch, NSColor, NSFont,
-                    NSOnState, NSOffState, NSPopUpButton, NSSlider, NSScrollView,
-                    NSTextField, NSTitledWindowMask, NSView, NSWindow)
+                    NSOffState, NSOnState, NSPopUpButton, NSSlider, NSScrollView,
+                    NSTextAlignmentLeft, NSTextField, NSTitledWindowMask, NSView,
+                    NSWindow)
 from Foundation import NSObject
 
 import objc  # noqa: E402
 
-from core import book, config
+from core import book, config, laws
 
 DURATIONS = [1, 5, 10, 15, 20, 30, 45, 60]
 SHEET_W, SHEET_H = 480, 620
+ROW_H = 24
+
+
+class FlippedDocView(NSView):
+    """条目树文档视图：翻转坐标系，滚动区初始位置 = 列表顶部。"""
+
+    def isFlipped(self):
+        return True
 
 
 def _place(parent, view, x, y_top, w, h):
-    """按「距父视图顶部的距离 y_top」放置控件。"""
+    """按「距父视图顶部的距离 y_top」放置控件（父视图翻转时 y_top 直接可用）。"""
     parent.addSubview_(view)
-    view.setFrame_(((x, parent.frame().size.height - y_top - h), (w, h)))
+    if parent.isFlipped():
+        view.setFrame_(((x, y_top), (w, h)))
+    else:
+        view.setFrame_(((x, parent.frame().size.height - y_top - h), (w, h)))
     return view
 
 
@@ -62,10 +76,40 @@ class SheetController(NSObject):
         self.saver_view = saver_view
         self.cfg = dict(saver_view._saver_cfg)
         self.cache = book.load_cache()
-        self.check_vars = {}   # NSButton → 节号
+        self.laws_cache = laws.load_laws_cache()
+        # 树形条目状态：key = "book" 或法律短名（勾选状态存 Python 侧，
+        # 展开/收起重建控件时不丢失未保存的编辑）
+        self.expanded = set()
+        self.entry_state = {}       # key → 条目启用 bool
+        self.master_state = {}      # key → 全选框 bool（默认不勾）
+        self.child_state = {}       # key → {节号: 章节 bool}
+        # 当前可见控件引用（仅用于事件回调定位，不承载状态）
+        self.entry_keys = {}        # 条目名按钮 → key
+        self.entry_btn_keys = {}    # 条目勾选框 → key
+        self.master_keys = {}       # 全选按钮 → key
+        self.child_btn_keys = {}    # 章节 NSButton → (key, 节号)
+        self._init_tree_state()
         self.updating = False
         self.window_ref = None
         return self
+
+    def _init_tree_state(self):
+        src = self.cfg.get("sources") if isinstance(self.cfg.get("sources"), dict) else {}
+        book_src = src.get("book") if isinstance(src.get("book"), dict) else {}
+        laws_src = src.get("laws") if isinstance(src.get("laws"), dict) else {}
+        legacy_secs = [s for s in (laws_src.get("sections") or []) if isinstance(s, int)]
+        for key, _name, secs in self._entries_model():
+            if key == "book":
+                enabled = bool(book_src.get("enabled", True))
+            else:
+                g = (laws_src.get("groups") or {}).get(key)
+                enabled = bool(g.get("enabled", False)) if isinstance(g, dict) else False
+            self.entry_state[key] = enabled
+            self.master_state[key] = False  # 全选框默认未勾选
+            saved_secs = self._saved_sections_for(
+                key, book_src if key == "book" else laws_src, legacy_secs)
+            self.child_state[key] = {sec.get("no"): (sec.get("no") in saved_secs)
+                                     for sec in secs}
 
     # ---- 构建 UI ----
 
@@ -73,14 +117,13 @@ class SheetController(NSObject):
         self.content = content
 
         self.status = _label(content, self._status_text(), 20, 14, 330, size=12, gray=True)
-        self.btn_update = _button(content, "立即更新数据", "updateData:", self,
+        self.btn_update = _button(content, self._update_btn_title(), "updateData:", self,
                                   350, 12, 110, 28, kind="push")
 
-        _label(content, "显示的大类（不勾选 = 全部显示）", 20, 54, 280)
-        _button(content, "全选", "selectAll:", self, 306, 54, 60, 20, kind="link")
-        _button(content, "清空", "selectNone:", self, 366, 54, 60, 20, kind="link")
+        _label(content, "内容条目（勾选启用；点击名称展开章节，不勾选章节 = 全部显示）",
+               20, 54, 340)
 
-        # 节勾选列表（滚动区）：y_top 82 → 470
+        # 条目树（滚动区）：y_top 82 → 470
         self.scroll = NSScrollView.alloc().initWithFrame_(((0, 0), (440, 388)))
         _place(content, self.scroll, 20, 82, 440, 388)
         self.scroll.setHasVerticalScroller_(True)
@@ -130,44 +173,134 @@ class SheetController(NSObject):
 
     # ---- 工具 ----
 
+    def _latest_updated(self):
+        """两个数据缓存中最新的 updated 时间戳；无数据返回 None。"""
+        ts = [float(c["updated"]) for c in (self.cache, self.laws_cache)
+              if c and c.get("updated")]
+        return max(ts) if ts else None
+
+    def _update_btn_title(self):
+        t = self._latest_updated()
+        if t:
+            return "立即更新数据（%s）" % time.strftime("%m-%d %H:%M", time.localtime(t))
+        return "立即更新数据"
+
     def _status_text(self):
-        if not self.cache:
+        parts = []
+        for cache, label in ((self.cache, "人生指南"), (self.laws_cache, "法律")):
+            secs = (cache or {}).get("sections", [])
+            if secs:
+                total = sum(len(s.get("entries", [])) for s in secs)
+                parts.append("%s %d节/%d条" % (label, len(secs), total))
+        if not parts:
             return "本地暂无数据，请先「立即更新数据」"
-        secs = self.cache.get("sections", [])
-        total = sum(len(s.get("entries", [])) for s in secs)
-        t = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.cache.get("updated", 0)))
-        return "已缓存 %d 节 / %d 条（%s）" % (len(secs), total, t)
+        t = self._latest_updated()
+        if t:
+            return "%s（%s）" % ("；".join(parts),
+                                time.strftime("%m-%d %H:%M", time.localtime(t)))
+        return "；".join(parts)
+
+    def _entries_model(self):
+        """顶层条目模型：[(key, 名称, 节列表)]，key = "book" 或法律短名。"""
+        model = [("book", "人生指南", (self.cache or {}).get("sections", []))]
+        grouped = {}
+        for sec in (self.laws_cache or {}).get("sections", []):
+            name = book.law_group_of(sec.get("title", "")) or "未命名"
+            grouped.setdefault(name, []).append(sec)
+        for name, secs in grouped.items():
+            model.append((name, name, secs))
+        return model
+
+    def _saved_sections_for(self, key, src_cfg, legacy_secs):
+        """条目 key 对应的已保存章节集合：groups 里有配置用配置，否则用旧扁平列表。"""
+        if key == "book":
+            return set(src_cfg.get("sections") or [])
+        g = (src_cfg.get("groups") or {}).get(key)
+        if g is not None:
+            return set(g.get("sections") or [])
+        return set(legacy_secs)  # 旧扁平配置按节号精确对应到各部
 
     def _rebuild_list(self):
         doc = self.scroll.documentView()
         if doc is not None:
             doc.removeFromSuperview()
-        secs = (self.cache or {}).get("sections", [])
-        line_h = 24
-        doc = NSView.alloc().initWithFrame_(((0, 0), (400, max(1, len(secs)) * line_h + 8)))
-        selected = set(self.cfg.get("sections") or [])
+        model = self._entries_model()
+        n_rows = len(model) + sum(len(secs) + 1 for key, _n, secs in model
+                                  if key in self.expanded)
+        doc = FlippedDocView.alloc().initWithFrame_(((0, 0), (400, max(1, n_rows) * ROW_H + 8)))
+
+        self.entry_keys, self.entry_btn_keys = {}, {}
+        self.master_keys, self.child_btn_keys = {}, {}
+
         y_top = 6
-        for sec in secs:
-            no = sec.get("no")
-            title = "%s（%d 条）" % (sec.get("title", no), len(sec.get("entries", [])))
-            btn = _button(doc, title, "noop:", self, 6, y_top, 380, line_h, kind="checkbox")
-            btn.setState_(NSOnState if no in selected else NSOffState)
-            self.check_vars[btn] = no
-            y_top += line_h
+        for key, name, secs in model:
+            count = sum(len(s.get("entries", [])) for s in secs)
+            # 条目行：勾选框（启用开关，与章节勾选相互独立）+ 名称按钮（展开/收起）
+            cb = _button(doc, "", "entryToggle:", self, 6, y_top, 20, ROW_H, kind="checkbox")
+            cb.setState_(NSOnState if self.entry_state.get(key) else NSOffState)
+            self.entry_btn_keys[cb] = key
+            arrow = "▾" if key in self.expanded else "▸"
+            nb = _button(doc, "%s %s（%d 条）" % (arrow, name, count),
+                         "toggleEntry:", self, 30, y_top, 360, ROW_H, kind="link")
+            nb.setAlignment_(NSTextAlignmentLeft)
+            self.entry_keys[nb] = key
+            y_top += ROW_H
+            if key not in self.expanded:
+                continue
+            # 章节区：全选/全不选勾选框（勾上 = 全选，取消 = 全不选）
+            mb = _button(doc, "全选", "masterToggle:", self, 30, y_top, 360, ROW_H,
+                         kind="checkbox")
+            mb.setState_(NSOnState if self.master_state.get(key) else NSOffState)
+            self.master_keys[mb] = key
+            y_top += ROW_H
+            for sec in secs:
+                no = sec.get("no")
+                title = "%s（%d 条）" % (sec.get("title", no), len(sec.get("entries", [])))
+                ccb = _button(doc, title, "childToggle:", self, 50, y_top, 340, ROW_H,
+                              kind="checkbox")
+                ccb.setState_(NSOnState if self.child_state[key].get(no) else NSOffState)
+                self.child_btn_keys[ccb] = (key, no)
+                y_top += ROW_H
         self.scroll.setDocumentView_(doc)
 
     # ---- 动作 ----
 
-    def noop_(self, sender):
-        pass
+    def entryToggle_(self, sender):
+        """条目勾选框：仅切换启用状态，不影响章节勾选（其状态原样保留）。"""
+        key = self.entry_btn_keys.get(sender)
+        if key is not None:
+            self.entry_state[key] = sender.state() == NSOnState
 
-    def selectAll_(self, sender):
-        for btn in self.check_vars:
-            btn.setState_(NSOnState)
+    def toggleEntry_(self, sender):
+        """点击条目名称：展开/收起该条目的章节编辑区（勾选状态原样保留）。"""
+        key = self.entry_keys.get(sender)
+        if key is None:
+            return
+        if key in self.expanded:
+            self.expanded.discard(key)
+        else:
+            self.expanded.add(key)
+        self._rebuild_list()
 
-    def selectNone_(self, sender):
-        for btn in self.check_vars:
-            btn.setState_(NSOffState)
+    def masterToggle_(self, sender):
+        """条目章节区的全选/全不选勾选框：勾上 = 全选，取消 = 全不选。"""
+        key = self.master_keys.get(sender)
+        if key is None:
+            return
+        on = sender.state() == NSOnState
+        self.master_state[key] = on
+        state = self.child_state.setdefault(key, {})
+        for no in state:
+            state[no] = on
+        for btn, (k, _no) in self.child_btn_keys.items():
+            if k == key:
+                btn.setState_(NSOnState if on else NSOffState)
+
+    def childToggle_(self, sender):
+        """章节勾选框：记录状态（展开/收起重建后不丢失）。"""
+        kn = self.child_btn_keys.get(sender)
+        if kn is not None:
+            self.child_state.setdefault(kn[0], {})[kn[1]] = sender.state() == NSOnState
 
     def blurChanged_(self, sender):
         self.blur_label.setStringValue_(str(int(sender.intValue())))
@@ -190,16 +323,33 @@ class SheetController(NSObject):
             ok = book.refresh(cfg_snapshot)
         except Exception:
             pass
+        try:
+            laws.refresh(cfg_snapshot)
+        except Exception:
+            pass
         self.performSelectorOnMainThread_withObject_waitUntilDone_(
             "updateDone:", bool(ok), False)
+
+    def _sync_tree_state(self):
+        """数据更新后同步树形状态：新章节默认不勾，已有章节保留勾选状态。"""
+        for key, _name, secs in self._entries_model():
+            if key not in self.entry_state:
+                self.entry_state[key] = (key == "book")
+                self.master_state[key] = False
+            old = self.child_state.get(key, {})
+            self.child_state[key] = {sec.get("no"): old.get(sec.get("no"), False)
+                                     for sec in secs}
 
     def updateDone_(self, ok):
         self.updating = False
         self.btn_update.setEnabled_(True)
         if ok:
             self.cache = book.load_cache()
+            self.laws_cache = laws.load_laws_cache()
+            self._sync_tree_state()
             self._rebuild_list()
             self.status.setStringValue_(self._status_text())
+            self.btn_update.setTitle_(self._update_btn_title())
         else:
             self.status.setStringValue_("更新失败：所有数据源均不可用，可填写代理后重试")
 
@@ -208,9 +358,23 @@ class SheetController(NSObject):
         self.cfg["blur_radius"] = int(self.blur_slider.intValue())
         self.cfg["proxy"] = str(self.proxy_field.stringValue()).strip()
         self.cfg["retries"] = self.retry_popup.indexOfSelectedItem() + 1
-        picked = sorted(no for btn, no in self.check_vars.items()
-                        if btn.state() == NSOnState)
-        self.cfg["sections"] = picked  # 空列表 = 全部
+        # 条目树 → sources：章节勾选无条件保存（条目不勾选也保留上次编辑状态）
+        book_secs = sorted(no for no, on in self.child_state.get("book", {}).items() if on)
+        groups = {}
+        for key, children in self.child_state.items():
+            if key == "book":
+                continue
+            groups[key] = {
+                "enabled": bool(self.entry_state.get(key)),
+                "sections": sorted(no for no, on in children.items() if on),
+            }
+        self.cfg["sources"] = {
+            "book": {"enabled": bool(self.entry_state.get("book")),
+                     "sections": book_secs},
+            "laws": {"enabled": any(g["enabled"] for g in groups.values()),
+                     "sections": [], "groups": groups},
+        }
+        self.cfg["sections"] = book_secs  # 兼容旧字段
         config.save(self.cfg)
         self._close()
         self.saver_view.sheetDidClose()

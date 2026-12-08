@@ -20,7 +20,11 @@ DEFAULTS = {
 
 
 def normalize_sources(cfg: dict) -> dict:
-    """归一化 sources 配置；旧版（只有 sections 列表）自动迁移。"""
+    """归一化 sources 配置；旧版（只有 sections 列表）自动迁移。
+
+    laws.groups：按部归组 {法律短名: {enabled, sections}}，settings 界面按部
+    勾选；groups 为空时沿用 laws.enabled/sections 旧逻辑，零迁移成本。
+    """
     src = cfg.get("sources")
     out = {}
     for key, default in DEFAULT_SOURCES.items():
@@ -32,6 +36,20 @@ def normalize_sources(cfg: dict) -> dict:
             "sections": [s for s in (d.get("sections") or [])
                          if isinstance(s, int)],
         }
+    groups = None
+    if isinstance(src, dict) and isinstance(src.get("laws"), dict):
+        groups = src["laws"].get("groups")
+    norm_groups = {}
+    if isinstance(groups, dict):
+        for name, g in groups.items():
+            if not isinstance(g, dict):
+                continue
+            norm_groups[str(name)] = {
+                "enabled": bool(g.get("enabled", False)),
+                "sections": [s for s in (g.get("sections") or [])
+                             if isinstance(s, int)],
+            }
+    out["laws"]["groups"] = norm_groups
     if not isinstance(src, dict) or not src:
         # 旧配置迁移：顶层 sections 即 book 的勾选
         out["book"]["sections"] = [s for s in (cfg.get("sections") or [])
@@ -95,7 +113,8 @@ LAWS_CACHE_PATH = app_dir() / "laws.json"
 
 DEFAULT_SOURCES = {
     "book": {"enabled": True, "sections": []},   # 高性价比人生指南（31 节）
-    "laws": {"enabled": False, "sections": []},  # 中国法律（Chinese_Laws，按编/章）
+    "laws": {"enabled": False, "sections": [],   # 中国法律（按部归组 groups）
+             "groups": {}},  # {法律短名: {enabled, sections}}；空 sections = 该部全部
 }
 
 
