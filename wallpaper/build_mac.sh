@@ -37,6 +37,17 @@ codesign --force --deep -s - dist/LiveBetterWallpaper.app
 codesign --verify --deep --strict dist/LiveBetterWallpaper.app
 echo "已生成 dist/LiveBetterWallpaper.app（签名校验通过）"
 
+# ---- 打包 DMG（拖拽安装布局：app + /Applications 快捷方式）----
+rm -rf dist/dmg-staging dist/LiveBetterWallpaper.dmg
+mkdir -p dist/dmg-staging
+cp -R dist/LiveBetterWallpaper.app dist/dmg-staging/
+ln -s /Applications dist/dmg-staging/Applications
+hdiutil create -volname "LiveBetterWallpaper" \
+  -srcfolder dist/dmg-staging -ov -format UDZO \
+  dist/LiveBetterWallpaper.dmg
+rm -rf dist/dmg-staging
+echo "已生成 dist/LiveBetterWallpaper.dmg"
+
 if [ "${1:-}" != "--no-install" ]; then
   APPS="/Applications"
   rm -rf "$APPS/LiveBetterWallpaper.app"

@@ -23,6 +23,18 @@ if exist ..\screensaver\data\entries.json set ADD_DATA=--add-data "%~dp0..\scree
   --name LiveBetterWallpaper --distpath dist --workpath build --specpath build main.py
 if errorlevel 1 exit /b 1
 
+rem ---- WiX v4 打包 MSI（本机需先 dotnet tool install --global wix；CI 已预装）----
+where wix >nul 2>nul
+if errorlevel 1 (
+  echo 未找到 wix 工具集，跳过 MSI 打包（CI 会先执行 dotnet tool install --global wix）
+) else (
+  wix extension add -g WixToolset.Util.wixext >nul 2>nul
+  wix build -arch x64 -define "ExePath=%~dp0dist\LiveBetterWallpaper.exe" ^
+    installer\LiveBetterWallpaper.wxs -o dist\LiveBetterWallpaper.msi
+  if errorlevel 1 exit /b 1
+  echo 已生成 dist\LiveBetterWallpaper.msi
+)
+
 echo.
 echo 完成：dist\LiveBetterWallpaper.exe
 echo 立即测试一次：dist\LiveBetterWallpaper.exe --once
