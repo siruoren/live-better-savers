@@ -1,0 +1,147 @@
+# -*- coding: utf-8 -*-
+"""配置读写。JSON 存放在各平台的用户配置目录，双平台共用同一份字段。"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+DEFAULTS = {
+    "sections": [],            # 旧版勾选（迁移到 sources.book.sections 后保留兼容）
+    "sources": None,           # 双数据源：{book: {enabled, sections}, laws: {...}}；None = 用 DEFAULT_SOURCES
+    "duration_minutes": 10,    # 每条建议停留时长（分钟）
+    "blur_radius": 24,         # 背景高斯模糊强度
+    "dim": 0.45,               # 背景压暗程度 0~1
+    "proxy": "",               # 代理地址，如 http://127.0.0.1:7890；空 = 使用系统环境代理
+    "retries": 3,              # 下载失败重试轮数
+    "last_data_check": 0,      # 上次检查数据更新的时间戳
+    "last_wallpaper_date": "", # 已缓存壁纸对应的 Bing 日期（YYYYMMDD）
+}
+
+
+def normalize_sources(cfg: dict) -> dict:
+    """归一化 sources 配置；旧版（只有 sections 列表）自动迁移。"""
+    src = cfg.get("sources")
+    out = {}
+    for key, default in DEFAULT_SOURCES.items():
+        d = {}
+        if isinstance(src, dict) and isinstance(src.get(key), dict):
+            d = dict(src[key])
+        out[key] = {
+            "enabled": bool(d.get("enabled", default["enabled"])),
+            "sections": [s for s in (d.get("sections") or [])
+                         if isinstance(s, int)],
+        }
+    if not isinstance(src, dict) or not src:
+        # 旧配置迁移：顶层 sections 即 book 的勾选
+        out["book"]["sections"] = [s for s in (cfg.get("sections") or [])
+                                   if isinstance(s, int)]
+    return out
+
+
+def app_dir() -> Path:
+    """用户配置/缓存目录：mac 用 Application Support，Windows 用 %APPDATA%。
+
+    注意：屏保宿主进程（legacyScreenSaver）可能处于沙箱中，mkdir 失败也不能
+    让 import 阶段抛异常——否则整个 .saver 视图会直接黑屏且没有「选项」按钮。
+    """
+    if sys.platform == "darwin":
+        d = Path.home() / "Library" / "Application Support" / "LiveBetter"
+    elif os.name == "nt":
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        d = Path(base) / "LiveBetter"
+    else:
+        d = Path.home() / ".config" / "LiveBetter"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    return d
+
+
+def bundled_data_dir():
+    """定位打包时内置的离线种子数据目录（data/entries.json + data/wallpaper.jpg）。
+
+    覆盖三种布局：
+    - 源码运行：screensaver/data
+    - py2app .saver：Contents/Resources/data
+    - PyInstaller onefile：sys._MEIPASS/data
+    找不到返回 None（运行时退回在线下载路径）。
+    """
+    cands = []
+    try:
+        import sys as _sys
+        meipass = getattr(_sys, "_MEIPASS", None)
+        if meipass:
+            cands.append(Path(meipass) / "data")
+    except Exception:
+        pass
+    here = Path(__file__).resolve()
+    for p in here.parents:
+        cands.append(p / "data")
+        cands.append(p / "Contents" / "Resources" / "data")
+    for cand in cands:
+        try:
+            if (cand / "entries.json").exists() or (cand / "wallpaper.jpg").exists():
+                return cand
+        except Exception:
+            continue
+    return None
+
+
+CONFIG_PATH = app_dir() / "config.json"
+CACHE_PATH = app_dir() / "entries.json"
+LAWS_CACHE_PATH = app_dir() / "laws.json"
+
+DEFAULT_SOURCES = {
+    "book": {"enabled": True, "sections": []},   # 高性价比人生指南（31 节）
+    "laws": {"enabled": False, "sections": []},  # 中国法律（Chinese_Laws，按编/章）
+}
+
+
+def _config_candidates() -> list:
+    """配置候选路径：真实主目录 + macOS 屏保宿主容器（沙箱里保存会落到后者）。"""
+    paths = [CONFIG_PATH]
+    if sys.platform == "darwin":
+        c = (Path.home() / "Library/Containers/com.apple.ScreenSaver.Engine."
+                          "legacyScreenSaver/Data/Library/Application Support/"
+                          "LiveBetter/config.json")
+        paths.append(c)
+    return paths
+
+
+def load() -> dict:
+    """读取配置；存在多份时取修改时间最新的一份。"""
+    cfg = dict(DEFAULTS)
+    latest, latest_mtime = None, 0.0
+    for p in _config_candidates():
+        try:
+            m = p.stat().st_mtime
+            if m > latest_mtime:
+                latest, latest_mtime = p, m
+        except OSError:
+            continue
+    if latest is not None:
+        try:
+            data = json.loads(latest.read_text(encoding="utf-8"))
+            cfg.update({k: v for k, v in data.items() if k in DEFAULTS})
+        except Exception:
+            pass
+    cfg["sources"] = normalize_sources(cfg)
+    return cfg
+
+
+def save(cfg: dict) -> None:
+    try:
+        data = {k: cfg.get(k, DEFAULTS[k]) for k in DEFAULTS}
+        data["sources"] = normalize_sources(cfg)
+        tmp = CONFIG_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(CONFIG_PATH)
+    except Exception:
+        pass
+
+
+def data_is_stale(cfg: dict, max_age_seconds: int = 86400) -> bool:
+    """距上次检查超过 max_age（默认 24h）就需要刷新。"""
+    return time.time() - cfg.get("last_data_check", 0) > max_age_seconds

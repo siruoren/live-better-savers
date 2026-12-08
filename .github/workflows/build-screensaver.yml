@@ -1,0 +1,110 @@
+name: build-screensaver
+
+# 自动打包屏保单文件：
+#   - macOS：LiveBetter.saver（zip 压缩分发，解压双击安装）
+#   - Windows：LiveBetter.scr（右键安装）
+# 构建产物一律上传为 Artifact；打 tag（v*）/手动勾选/每周定时构建时，
+# 用内置 GITHUB_TOKEN 自动创建 GitHub Release 并附上两个安装文件。
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+    branches:
+      - '**'
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 构建后同时创建 GitHub Release
+        type: boolean
+        default: true
+  schedule:
+    # UTC 周一 03:00 = 北京时间周一 11:00
+    - cron: '0 3 * * 1'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-screensaver
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build macOS .saver
+        env:
+          # build_mac.sh 会用 $PYTHON 建 venv，固定 3.12 保证 py2app 兼容
+          PYTHON: python3
+        run: cd screensaver && chmod +x ./build_mac.sh && ./build_mac.sh --no-install
+
+      - name: Zip .saver bundle
+        run: cd screensaver/dist && zip -r LiveBetter.saver.zip LiveBetter.saver
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveBetter-macOS-saver
+          path: screensaver/dist/LiveBetter.saver.zip
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build Windows screensaver (.scr)
+        shell: cmd
+        run: cd screensaver && build_win.bat
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveBetter-Windows-scr
+          path: screensaver/dist/LiveBetter.scr
+          if-no-files-found: error
+
+  release:
+    needs: [macos, windows]
+    # 打 tag 推送、每周定时构建、手动触发勾选「release」时，自动发 Release
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: LiveBetter-macOS-saver
+          path: artifacts/mac
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: LiveBetter-Windows-scr
+          path: artifacts/win
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}   # 内置 token，无需个人 PAT
+        run: |
+          set -e
+          if [ -n "${GITHUB_REF_NAME:-}" ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="screensaver-$(date +%Y%m%d)"
+          fi
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "屏保安装包 $TAG" \
+            --notes "自动构建：macOS 解压 LiveBetter.saver.zip 后双击 LiveBetter.saver 安装；Windows 右键 .scr 安装。" \
+            "artifacts/mac/LiveBetter.saver.zip" \
+            "artifacts/win/LiveBetter.scr"
