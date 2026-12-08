@@ -103,11 +103,16 @@ class SettingsWindow:
                                          textvariable=tk.StringVar(value=str(dur_secs)))
         self.spin_duration.pack(side="left", padx=4)
         ttk.Label(row1, text="秒后换下一条（最小 10 秒）").pack(side="left")
-        self.shuffle = bool(self.cfg.get("shuffle", True))
         ttk.Label(row1, text="    显示顺序").pack(side="left")
-        self.var_shuffle = tk.BooleanVar(value=self.shuffle)
-        ttk.Radiobutton(row1, text="随机", value=True, variable=self.var_shuffle).pack(side="left", padx=4)
-        ttk.Radiobutton(row1, text="顺序", value=False, variable=self.var_shuffle).pack(side="left", padx=4)
+        self.cmb_order = ttk.Combobox(row1, values=("随机", "顺序"), width=5,
+                                      state="readonly")
+        self.cmb_order.current(0 if self.cfg.get("shuffle", True) else 1)
+        self.cmb_order.pack(side="left", padx=4)
+        ttk.Label(row1, text="切换效果").pack(side="left")
+        self.cmb_transition = ttk.Combobox(row1, values=("覆盖", "淡化", "直接"),
+                                           width=5, state="readonly")
+        self.cmb_transition.current({"fade": 1, "none": 2}.get(self.cfg.get("transition"), 0))
+        self.cmb_transition.pack(side="left", padx=4)
 
         row2 = ttk.Frame(box); row2.pack(fill="x", pady=3)
         ttk.Label(row2, text="背景模糊").pack(side="left")
@@ -186,6 +191,8 @@ class SettingsWindow:
         return set(legacy_secs)  # 旧扁平配置按节号精确对应到各部
 
     def _refresh_section_list(self):
+        # 保持滚动位置：展开/收起只在条目下方增删行，上方内容不变
+        top_px = self.canvas.canvasy(0)
         for w in self.inner.winfo_children():
             w.destroy()
         for key, name, secs in self._entries_model():
@@ -213,6 +220,8 @@ class SettingsWindow:
                                 variable=self.child_vars[key][no],
                                 command=lambda k=key, n=no: self.on_child_toggle(k, n)
                                 ).pack(anchor="w", padx=(16, 0), pady=1)
+        self.canvas.after_idle(lambda: self.canvas.yview_moveto(
+            min(1.0, top_px / max(1.0, (self.canvas.bbox("all") or (0, 0, 0, 1))[3]))))
         self.status_var.set(self._status_text())
 
     # ------------------------------------------------------------ 事件
@@ -319,7 +328,8 @@ class SettingsWindow:
             self.cfg["retries"] = max(1, min(10, int(float(self.spin_retries.get()))))
         except ValueError:
             self.cfg["retries"] = 3
-        self.cfg["shuffle"] = bool(self.var_shuffle.get())
+        self.cfg["shuffle"] = self.cmb_order.current() == 0
+        self.cfg["transition"] = ("cover", "fade", "none")[self.cmb_transition.current()]
         self.cfg["sources"] = self._sources_from_state()
         self.cfg["sections"] = self.cfg["sources"]["book"]["sections"]  # 兼容旧字段
         config.save(self.cfg)

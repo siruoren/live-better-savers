@@ -148,16 +148,18 @@ class SheetController(NSObject):
         self.dur_popup.addItemsWithTitles_([_dur_title(d) for d in durations])
         self.dur_popup.selectItemAtIndex_(durations.index(cur))
         self._durations = durations
-        _label(content, "后换下一条", 210, 482, 110, size=12, gray=True)
 
-        # 显示顺序单选框（随机 / 顺序）
-        self.shuffle = bool(self.cfg.get("shuffle", True))
-        self.radio_shuffle = _button(content, "随机", "noopRadio:", self,
-                                     330, 480, 60, 20, kind="radio")
-        self.radio_order = _button(content, "顺序", "noopRadio:", self,
-                                   390, 480, 60, 20, kind="radio")
-        self.radio_shuffle.setState_(NSOnState if self.shuffle else NSOffState)
-        self.radio_order.setState_(NSOffState if self.shuffle else NSOnState)
+        # 显示顺序 + 切换效果下拉框
+        self.order_popup = NSPopUpButton.alloc().initWithFrame_(((0, 0), (66, 26)))
+        _place(content, self.order_popup, 244, 478, 66, 26)
+        self.order_popup.addItemsWithTitles_(["随机", "顺序"])
+        self.order_popup.selectItemAtIndex_(0 if self.cfg.get("shuffle", True) else 1)
+        _label(content, "切换效果", 318, 482, 60, size=12, gray=True)
+        self.trans_popup = NSPopUpButton.alloc().initWithFrame_(((0, 0), (80, 26)))
+        _place(content, self.trans_popup, 380, 478, 80, 26)
+        self.trans_popup.addItemsWithTitles_(["覆盖", "淡化", "直接"])
+        t = self.cfg.get("transition", "cover")
+        self.trans_popup.selectItemAtIndex_({"fade": 1, "none": 2}.get(t, 0))
 
         # 背景模糊（y_top 516）
         _label(content, "背景模糊", 20, 516, 70)
@@ -237,6 +239,8 @@ class SheetController(NSObject):
         return set(legacy_secs)  # 旧扁平配置按节号精确对应到各部
 
     def _rebuild_list(self):
+        # 保持滚动位置：展开/收起只在条目下方增删行，上方内容不变
+        old_origin = self.scroll.contentView().bounds().origin
         doc = self.scroll.documentView()
         if doc is not None:
             doc.removeFromSuperview()
@@ -278,6 +282,9 @@ class SheetController(NSObject):
                 self.child_btn_keys[ccb] = (key, no)
                 y_top += ROW_H
         self.scroll.setDocumentView_(doc)
+        max_y = max(0, doc.frame().size.height - self.scroll.contentSize().height)
+        self.scroll.contentView().scrollToPoint_(
+            (0, min(max(0.0, old_origin.y), max_y)))  # 恢复滚动位置
 
     # ---- 动作 ----
 
@@ -408,7 +415,8 @@ class SheetController(NSObject):
         self.cfg["blur_radius"] = int(self.blur_slider.intValue())
         self.cfg["proxy"] = str(self.proxy_field.stringValue()).strip()
         self.cfg["retries"] = self.retry_popup.indexOfSelectedItem() + 1
-        self.cfg["shuffle"] = bool(self.radio_shuffle.state() == NSOnState)
+        self.cfg["shuffle"] = self.order_popup.indexOfSelectedItem() == 0
+        self.cfg["transition"] = ("cover", "fade", "none")[self.trans_popup.indexOfSelectedItem()]
         self.cfg["sources"] = self._sources_from_state()
         self.cfg["sections"] = self.cfg["sources"]["book"]["sections"]  # 兼容旧字段
         config.save(self.cfg)

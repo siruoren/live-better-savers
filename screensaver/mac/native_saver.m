@@ -142,8 +142,8 @@ static NSTextField *LBLabelProxy(CGFloat size);
 @property (nonatomic, strong) NSTextField *blurPct;
 @property (nonatomic, strong) NSTextField *hintField;
 @property (nonatomic, strong) NSButton *updateBtn;
-@property (nonatomic, strong) NSButton *radioShuffle;   // 显示顺序：随机
-@property (nonatomic, strong) NSButton *radioOrder;     // 显示顺序：顺序
+@property (nonatomic, strong) NSPopUpButton *orderPopup;    // 显示顺序：随机/顺序
+@property (nonatomic, strong) NSPopUpButton *transPopup;    // 切换效果：覆盖/淡化/直接
 @property (nonatomic, assign) BOOL shuffleMode;
 @property (nonatomic, strong) NSDictionary *cfg;
 - (instancetype)initWithOwner:(LiveBetterSaverView *)owner;
@@ -177,7 +177,8 @@ static NSTextField *LBLabelProxy(CGFloat size);
 - (instancetype)initWithFrame:(NSRect)frame isPreview:(BOOL)isPreview {
     self = [super initWithFrame:frame isPreview:isPreview];
     if (self) {
-        LBLog(@"init preview=%d frame=%.0fx%.0f", isPreview, frame.size.width, frame.size.height);
+        LBLog(@"init preview=%d frame=%.0fx%.0f build=%s %s", isPreview,
+              frame.size.width, frame.size.height, __DATE__, __TIME__);
         [self setAnimationTimeInterval:1.0];
         self.cfg = [self loadConfig];
         [self loadDataOffline];
@@ -210,6 +211,10 @@ static NSTextField *LBLabelProxy(CGFloat size);
     cfg[@"retries"] = d[@"retries"] ?: @3;
     cfg[@"blur_radius"] = d[@"blur_radius"] ?: @12;
     cfg[@"shuffle"] = d[@"shuffle"] ?: @YES;  // YES=随机 NO=顺序
+    // 切换效果：cover=覆盖 fade=淡化 none=直接切换，非法值回退 cover
+    NSString *trans = d[@"transition"];
+    cfg[@"transition"] = ([trans isEqualToString:@"fade"] ||
+                          [trans isEqualToString:@"none"]) ? trans : @"cover";
     return cfg;
 }
 
@@ -349,7 +354,10 @@ static NSString *LBLawGroupOf(NSString *title) {
         self.index = (shuffle && n > 1)
             ? (self.index + 1 + arc4random_uniform((u_int32_t)(n - 1))) % n
             : (self.index + 1) % n;
-        [self switchToEntryAnimated:self.index];
+        NSString *trans = self.cfg[@"transition"];
+        if ([trans isEqualToString:@"none"]) [self showEntryAtIndex:self.index];
+        else if ([trans isEqualToString:@"fade"]) [self switchToEntryFade:self.index];
+        else [self switchToEntryAnimated:self.index];
     }
 }
 
@@ -575,6 +583,40 @@ static NSString *LBLawGroupOf(NSString *title) {
     }
 }
 
+// 淡化切换：旧文字淡出 → 新文字原位淡入（无位移）
+- (void)switchToEntryFade:(NSInteger)i {
+    if (!self.viewsBuilt) return;
+    NSMutableString *meta; NSString *title, *desc;
+    [self entryTextAtIndex:i meta:&meta title:&title desc:&desc];
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    [fmt setDateFormat:@"HH:mm"];
+    NSString *clock = [fmt stringFromDate:[NSDate date]];
+    self.shownSince = [NSDate date];  // 立即起算，避免动画期间重复触发
+
+    NSArray *fields = @[self.metaField ?: [NSNull null], self.titleField ?: [NSNull null],
+                        self.descField ?: [NSNull null], self.clockField ?: [NSNull null]];
+    [NSAnimationContext beginGrouping];
+    [[NSAnimationContext currentContext] setDuration:0.30];
+    [[NSAnimationContext currentContext] setCompletionHandler:^{
+        [self.metaField setStringValue:meta];
+        [self.titleField setStringValue:title];
+        [self.descField setStringValue:desc];
+        [self.clockField setStringValue:clock];
+        [NSAnimationContext beginGrouping];
+        [[NSAnimationContext currentContext] setDuration:0.50];
+        for (NSView *v in fields)
+            if ([v isKindOfClass:[NSTextField class]])
+                [[v animator] setAlphaValue:1.0];
+        [NSAnimationContext endGrouping];
+    }];
+    for (NSView *v in fields) {
+        if (![v isKindOfClass:[NSTextField class]]) continue;
+        [[v animator] setAlphaValue:0.0];
+    }
+    [NSAnimationContext endGrouping];
+    [self setNeedsDisplay:YES];
+}
+
 // ------------------------------------------------------------ 设置窗口
 
 - (BOOL)hasConfigureSheet { return YES; }
@@ -733,25 +775,33 @@ static NSString *LBLawGroupOf(NSString *title) {
     [self.duration selectItemAtIndex:idx];
     [c addSubview:self.duration];
 
-    // 显示顺序单选框（随机 / 顺序）
-    self.radioShuffle = [[NSButton alloc] initWithFrame:NSZeroRect];
-    self.radioShuffle.title = @"随机";
-    self.radioShuffle.buttonType = NSButtonTypeRadio;
-    self.radioShuffle.bordered = NO;
-    [self.radioShuffle setFrame:[self rectAtTop:412 left:210 width:64 height:20]];
-    self.radioShuffle.target = self; self.radioShuffle.action = @selector(orderModeChanged:);
-    [c addSubview:self.radioShuffle];
-    self.radioOrder = [[NSButton alloc] initWithFrame:NSZeroRect];
-    self.radioOrder.title = @"顺序";
-    self.radioOrder.buttonType = NSButtonTypeRadio;
-    self.radioOrder.bordered = NO;
-    [self.radioOrder setFrame:[self rectAtTop:412 left:274 width:64 height:20]];
-    self.radioOrder.target = self; self.radioOrder.action = @selector(orderModeChanged:);
-    [c addSubview:self.radioOrder];
+    // 显示顺序 + 切换效果下拉框
+    lbl = LBLabelProxy(13);
+    lbl.stringValue = @"顺序";
+    [lbl setFrame:[self rectAtTop:414 left:200 width:40 height:18]];
+    [c addSubview:lbl];
+    self.orderPopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect];
+    [self.orderPopup setFrame:[self rectAtTop:410 left:240 width:66 height:26]];
+    [self.orderPopup addItemWithTitle:@"随机"];
+    [self.orderPopup addItemWithTitle:@"顺序"];
     self.shuffleMode = ![self.cfg[@"shuffle"] isKindOfClass:[NSNumber class]]
                        || [self.cfg[@"shuffle"] boolValue];
-    [self.radioShuffle setState:self.shuffleMode ? NSControlStateValueOn : NSControlStateValueOff];
-    [self.radioOrder setState:self.shuffleMode ? NSControlStateValueOff : NSControlStateValueOn];
+    [self.orderPopup selectItemAtIndex:self.shuffleMode ? 0 : 1];
+    [c addSubview:self.orderPopup];
+
+    lbl = LBLabelProxy(13);
+    lbl.stringValue = @"切换效果";
+    [lbl setFrame:[self rectAtTop:414 left:312 width:60 height:18]];
+    [c addSubview:lbl];
+    self.transPopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect];
+    [self.transPopup setFrame:[self rectAtTop:410 left:372 width:76 height:26]];
+    [self.transPopup addItemWithTitle:@"覆盖"];
+    [self.transPopup addItemWithTitle:@"淡化"];
+    [self.transPopup addItemWithTitle:@"直接"];
+    NSString *trans = self.cfg[@"transition"];
+    [self.transPopup selectItemAtIndex:([trans isEqualToString:@"fade"] ? 1
+                                       : [trans isEqualToString:@"none"] ? 2 : 0)];
+    [c addSubview:self.transPopup];
 
     lbl = LBLabelProxy(13);
     lbl.stringValue = @"代理地址";
@@ -849,6 +899,8 @@ static NSString *LBLawGroupOf(NSString *title) {
 
 // 重建条目树列表：顶层条目行（启用勾选框 + 名称按钮展开/收起）+ 展开的章节区
 - (void)rebuildList {
+    // 保持滚动位置：展开/收起只在条目下方增删行，上方内容不变，绝对偏移依然有效
+    NSPoint oldOrigin = [[self.scroll contentView] bounds].origin;
     for (NSView *v in self.scroll.documentView.subviews)
         [v removeFromSuperview];
     CGFloat W = SHEET_W, ROW = 24;
@@ -918,7 +970,9 @@ static NSString *LBLawGroupOf(NSString *title) {
         }
     }
     self.scroll.documentView = list;
-    [[self.scroll contentView] scrollToPoint:NSMakePoint(0, 0)];  // 翻转视图：(0,0) = 顶部
+    CGFloat maxY = MAX(0, list.bounds.size.height - self.scroll.contentSize.height);
+    [[self.scroll contentView] scrollToPoint:
+        NSMakePoint(0, MIN(MAX(0, oldOrigin.y), maxY))];  // 恢复滚动位置
 }
 
 - (void)entryToggled:(NSButton *)btn {
@@ -961,10 +1015,6 @@ static NSString *LBLawGroupOf(NSString *title) {
     NSMutableDictionary *kids = self.childState[t[@"key"]];
     kids[t[@"no"]] = @(btn.state == NSControlStateValueOn);
     [self saveSourcesNow];  // 勾选状态实时保存
-}
-
-- (void)orderModeChanged:(id)sender {
-    self.shuffleMode = (sender == self.radioShuffle);
 }
 
 // 从条目树状态生成 sources 配置（保存与实时保存共用）
@@ -1046,7 +1096,9 @@ static NSString *LBLawGroupOf(NSString *title) {
     cfg[@"proxy"] = self.proxyField.stringValue;
     cfg[@"retries"] = @(self.retries.indexOfSelectedItem + 1);
     cfg[@"blur_radius"] = @(MAX(0, (int)lround(self.blur.doubleValue * 0.6)));
-    cfg[@"shuffle"] = @(self.shuffleMode);
+    cfg[@"shuffle"] = @(self.orderPopup.indexOfSelectedItem == 0);
+    NSInteger tsel = self.transPopup.indexOfSelectedItem;
+    cfg[@"transition"] = (tsel == 1) ? @"fade" : (tsel == 2) ? @"none" : @"cover";
     // 条目树 → sources：章节勾选无条件保存（条目不勾选也保留上次编辑状态）
     NSDictionary *sources = [self sourcesFromState];
     cfg[@"sources"] = sources;

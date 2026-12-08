@@ -324,37 +324,47 @@ class SlidesView(NSView):
         else:
             self._saver_index = (self._saver_index + 1) % n
         entry = entries[self._saver_index]
-        if fade:
-            self._saver_fading = True
-            NSAnimationContext.beginGrouping()
-            NSAnimationContext.currentContext().setDuration_(FADE_OUT)
-            self._saver_container.animator().setAlphaValue_(0.0)
-            NSAnimationContext.endGrouping()
-            NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-                FADE_OUT + 0.05, self, "saverSwap:", entry, False)
-        else:
+        # 切换效果：cover=覆盖（从底部升起+文字淡入）fade=淡化 none=直接切换
+        effect = config.transition_effect(self._saver_cfg) if fade else "none"
+        if effect == "none":
             self._saver_show_entry(entry)
+            return
+        self._saver_fading = True
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(FADE_OUT)
+        self._saver_container.animator().setAlphaValue_(0.0)
+        NSAnimationContext.endGrouping()
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            FADE_OUT + 0.05, self, "saverSwap:", {"entry": entry, "effect": effect}, False)
 
     def saverSwap_(self, timer):
         timer.invalidate()
-        entry = timer.userInfo()
+        info = timer.userInfo()
+        entry, effect = info["entry"], info["effect"]
         self._saver_show_entry(entry)
-        # PPT 覆盖动画：新画面从屏幕底部升起覆盖旧画面（不透明）
-        f = self.bounds()
-        h = f.size.height
         c = self._saver_container
-        final = c.frame()
-        c.setFrame_(NSMakeRect(final.origin.x, final.origin.y - h,
-                               final.size.width, final.size.height))
-        c.setAlphaValue_(1.0)
-        NSAnimationContext.beginGrouping()
-        NSAnimationContext.currentContext().setDuration_(0.6)
-        c.animator().setFrame_(final)
-        NSAnimationContext.endGrouping()
-        # 文字淡入：覆盖进行时文字保持透明，随后 0.5s 淡入
-        self._saver_text.setAlphaValue_(0.0)
-        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            0.45, self, "saverTextFadeIn:", None, False)
+        if effect == "cover":
+            # PPT 覆盖动画：新画面从屏幕底部升起覆盖旧画面（不透明）
+            f = self.bounds()
+            h = f.size.height
+            final = c.frame()
+            c.setFrame_(NSMakeRect(final.origin.x, final.origin.y - h,
+                                   final.size.width, final.size.height))
+            c.setAlphaValue_(1.0)
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.currentContext().setDuration_(0.6)
+            c.animator().setFrame_(final)
+            NSAnimationContext.endGrouping()
+            # 文字淡入：覆盖进行时文字保持透明，随后 0.5s 淡入
+            self._saver_text.setAlphaValue_(0.0)
+            NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                0.45, self, "saverTextFadeIn:", None, False)
+        else:  # fade：原位淡化
+            c.setAlphaValue_(0.0)
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.currentContext().setDuration_(FADE_IN)
+            c.animator().setAlphaValue_(1.0)
+            NSAnimationContext.endGrouping()
         self._saver_fading = False
 
     def saverTextFadeIn_(self, timer):

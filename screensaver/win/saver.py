@@ -127,6 +127,25 @@ def run_screensaver(cfg):
         state["shown_since"] = time.time()
         threading.Thread(target=pre_render_next, daemon=True).start()
 
+    def start_fade():
+        """淡化切换：整帧交叉混合。"""
+        frm, to = state["slide"], state.get("next_slide")
+        if to is None:
+            return
+        state["fading"] = True
+        for i in range(1, FADE_FRAMES + 1):
+            def frame(a, f=frm, t=to):
+                try:
+                    show(Image.blend(f, t, a))
+                except Exception:
+                    pass
+            root.after(i * FADE_INTERVAL_MS, frame, i / FADE_FRAMES)
+        root.after(FADE_FRAMES * FADE_INTERVAL_MS + FADE_INTERVAL_MS, finish_fade)
+
+    def finish_fade():
+        state["fading"] = False
+        start_next_slide()
+
     def start_cover():
         """PPT 覆盖动画：新画面从屏幕底部升起覆盖旧画面，随后文字淡入。"""
         to = state.get("next_slide")
@@ -179,12 +198,18 @@ def run_screensaver(cfg):
             pass
 
     def on_tick():
-        if not state.get("covering"):
+        if not (state.get("covering") or state.get("fading")):
             # 到点换下一条
             if time.time() - state["shown_since"] >= config.duration_seconds(cfg):
                 if state.get("next_slide") is None:
                     pre_render_next()
-                start_cover()
+                effect = config.transition_effect(cfg)
+                if effect == "cover":
+                    start_cover()
+                elif effect == "fade":
+                    start_fade()
+                else:
+                    start_next_slide()  # 直接切换
             # 时钟变化则整帧重绘（背景带缓存，开销很小）
             minute = time.strftime("%H:%M")
             if minute != state["clock_minute"] and state["slide"] is not None:
@@ -274,6 +299,7 @@ def run_preview(cfg, hwnd):
 
     COVER_FRAMES, COVER_IV = 10, 40        # 覆盖动画（小窗帧数少一点）
     TEXT_FRAMES, TEXT_IV = 6, 80           # 文字淡入
+    FADE_P_FRAMES, FADE_P_IV = 10, 60      # 淡化切换（预览）
     PREVIEW_SECS = 10                      # 预览固定 10 秒换一条
 
     def start_cover():
@@ -308,6 +334,21 @@ def run_preview(cfg, hwnd):
 
         root.after(COVER_IV, step, 1)
 
+    def start_fade_preview():
+        """预览小窗的淡化切换：整帧交叉混合。"""
+        frm, to = state["slide"], state.get("next_full")
+        if to is None:
+            return
+        state["covering"] = True
+        for k in range(1, FADE_P_FRAMES + 1):
+            def f(a, f2=frm, t2=to):
+                try:
+                    show(Image.blend(f2, t2, a))
+                except Exception:
+                    pass
+            root.after(k * FADE_P_IV, f, k / FADE_P_FRAMES)
+        root.after(FADE_P_FRAMES * FADE_P_IV + 40, finish_cover)
+
     def finish_cover():
         state["covering"] = False
         state["index"] = state["next_index"]
@@ -325,7 +366,13 @@ def run_preview(cfg, hwnd):
                     if state.get("next_full") is None:
                         state["next_index"] = pick_next_index()
                         pre_render_next()
-                    start_cover()
+                    effect = config.transition_effect(cfg)
+                    if effect == "cover":
+                        start_cover()
+                    elif effect == "fade":
+                        start_fade_preview()
+                    else:
+                        finish_cover()  # 直接切换（finish_cover 内部完成换帧）
                 # 时钟变化则整帧重绘（小窗渲染开销很小）
                 minute = time.strftime("%H:%M")
                 if (minute != state["clock_minute"] and state["slide"] is not None

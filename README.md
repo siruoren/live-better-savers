@@ -111,6 +111,7 @@ Windows：`%APPDATA%\LiveBetter\config.json`）：
 | `blur_radius` | 12（约 20%） | 背景高斯模糊强度（上限 60px） |
 | `dim` | 0.45 | 背景压暗程度 0~1 |
 | `shuffle` | true | 条目显示顺序：true=随机，false=按顺序轮播 |
+| `transition` | cover | 切换效果：cover=覆盖（从底部升起，文字淡入）fade=淡化 none=直接切换 |
 | `proxy` | 空 | 代理地址（如 `http://127.0.0.1:7890`）；空 = 沿用环境变量 |
 | `retries` | 3 | 下载失败重试轮数 |
 
