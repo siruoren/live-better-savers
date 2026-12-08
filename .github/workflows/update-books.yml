@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main   # 显式检出分支，避免 detached HEAD 导致 push 失败
 
       - uses: actions/setup-python@v5
         with:
@@ -39,5 +41,5 @@ jobs:
             echo "books 已是最新，无变更"
           else
             git commit -m "books: daily data update $(date -u +%Y-%m-%d)"
-            git push
+            git push origin HEAD:main
           fi
