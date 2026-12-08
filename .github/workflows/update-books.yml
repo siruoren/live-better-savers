@@ -40,5 +40,5 @@ jobs:
             echo "books 已是最新，无变更"
           else
             git commit -m "books: daily data update $(date -u +%Y-%m-%d)"
-            git push origin HEAD:main
+            git push
           fi
