@@ -15,6 +15,7 @@ DEFAULTS = {
     "dim": 0.45,               # 背景压暗程度 0~1
     "shuffle": True,           # 条目显示顺序：True=随机 False=顺序
     "transition": "cover",     # 切换效果：cover=覆盖（从底部升起）fade=淡化 none=直接切换
+    "data_updated_at": 0,      # 最近一次数据更新成功的时间戳（0=未更新过，显示打包时间）
     "dim": 0.45,               # 背景压暗程度 0~1
     "proxy": "",               # 代理地址，如 http://127.0.0.1:7890；空 = 使用系统环境代理
     "retries": 3,              # 下载失败重试轮数
@@ -154,6 +155,28 @@ DEFAULT_SOURCES = {
     "laws": {"enabled": False, "sections": [],   # 中国法律（按部归组 groups）
              "groups": {}},  # {法律短名: {enabled, sections}}；空 sections = 该部全部
 }
+
+
+def data_updated_at(cfg: dict) -> float:
+    """数据更新时间：首次打包种子数据的时间，或最近一次更新成功的时间。
+
+    取 用户缓存 updated / 打包种子 updated / 配置记录 data_updated_at 的最大值，
+    保证首次安装（尚未更新过）也能显示打包时间。"""
+    stamps = [float(cfg.get("data_updated_at") or 0)]
+    for p in (CACHE_PATH, LAWS_CACHE_PATH):
+        try:
+            stamps.append(float(json.loads(p.read_text(encoding="utf-8")).get("updated") or 0))
+        except Exception:
+            pass
+    b = bundled_data_dir()
+    if b:
+        for name in ("entries.json", "laws.json"):
+            try:
+                stamps.append(float(json.loads((b / name).read_text(
+                    encoding="utf-8")).get("updated") or 0))
+            except Exception:
+                pass
+    return max(stamps)
 
 
 def _config_candidates() -> list:

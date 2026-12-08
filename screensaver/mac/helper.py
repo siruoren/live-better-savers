@@ -65,6 +65,11 @@ class AppDelegate(NSObject):
                 pass
             cache = book.load_cache()
             n = sum(len(s.get("entries", [])) for s in (cache or {}).get("sections", []))
+            if ok:
+                # 记录更新成功时间：设置界面显示用
+                import time
+                cfg["data_updated_at"] = time.time()
+                config.save(cfg)
             lcache = None
             try:
                 from core import laws

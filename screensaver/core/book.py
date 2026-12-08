@@ -66,6 +66,10 @@ def fetch_text(urls, proxy="", retries=3, timeout=20):
 
 # ---------------------------------------------------------------- 镜像地址
 
+# 本仓库 books/ 目录的整包镜像（gitflow 每日定时从上游更新后提交）
+MIRROR_REPO = "siruoren/live-better-savers"
+
+
 def raw_urls(path: str, branches=("main", "master")):
     """同一文件在多个镜像上的候选地址，越靠前越优先。"""
     enc = urllib.parse.quote(path)
@@ -201,8 +205,55 @@ def _parse_pages(html_text):
 
 # ---------------------------------------------------------------- 缓存与刷新
 
-def refresh(cfg, force=False):
-    """下载全书并写 entries.json。成功返回 True；数据源全挂返回 False（不动旧缓存）。"""
+def _try_mirror(cfg, force=False):
+    """优先从本仓库 books/ 镜像拉取整包 JSON（一次请求代替全书逐文件抓取）。
+
+    镜像里的 updated/gitflow_updated 是 gitflow 每日定时任务的更新时间：
+    本地缓存不比镜像旧 → 无需更新，跳过；镜像更新 → 直接作为本地缓存。
+    失败返回 False（回退到原抓取链路）。"""
+    try:
+        text, _src = fetch_text(mirror_urls(), cfg.get("proxy", ""), cfg.get("retries", 3))
+        data = json.loads(text)
+        secs = data.get("sections")
+        if not secs:
+            return False
+        remote_ts = float(data.get("updated") or 0) or time.time()
+        if not force:
+            try:
+                local = json.loads(config.CACHE_PATH.read_text(encoding="utf-8"))
+                if float(local.get("updated") or 0) >= remote_ts:
+                    return True  # 本地已是最新（gitflow 时间判断），无需更新
+            except Exception:
+                pass
+        cache = {"updated": remote_ts,
+                 "gitflow_updated": float(data.get("gitflow_updated") or remote_ts),
+                 "source": "repo-mirror", "sections": secs}
+        tmp = config.CACHE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(config.CACHE_PATH)
+        cfg["last_data_check"] = time.time()
+        config.save(cfg)
+        return True
+    except Exception:
+        return False
+
+
+def mirror_urls():
+    enc = "books/better-life.json"
+    return [
+        "https://cdn.jsdelivr.net/gh/%s@main/%s" % (MIRROR_REPO, enc),
+        "https://fastly.jsdelivr.net/gh/%s@main/%s" % (MIRROR_REPO, enc),
+        "https://raw.githubusercontent.com/%s/main/%s" % (MIRROR_REPO, enc),
+    ]
+
+
+def refresh(cfg, force=False, mirror=True):
+    """下载全书并写 entries.json。成功返回 True；数据源全挂返回 False（不动旧缓存）。
+
+    mirror=True 时优先用本仓库 books/better-life.json 整包镜像（gitflow 每日
+    定时更新）；mirror=False 强制走原始上游链路（gitflow 任务自身抓取时用）。"""
+    if mirror and _try_mirror(cfg, force=force):
+        return True
     proxy, retries = cfg.get("proxy", ""), cfg.get("retries", 3)
     sections, source = [], ""
 

@@ -211,6 +211,7 @@ static NSTextField *LBLabelProxy(CGFloat size);
     cfg[@"retries"] = d[@"retries"] ?: @3;
     cfg[@"blur_radius"] = d[@"blur_radius"] ?: @12;
     cfg[@"shuffle"] = d[@"shuffle"] ?: @YES;  // YES=随机 NO=顺序
+    cfg[@"data_updated_at"] = d[@"data_updated_at"] ?: @0;  // 最近一次更新成功时间
     // 切换效果：cover=覆盖 fade=淡化 none=直接切换，非法值回退 cover
     NSString *trans = d[@"transition"];
     cfg[@"transition"] = ([trans isEqualToString:@"fade"] ||
@@ -882,9 +883,18 @@ static NSString *LBLawGroupOf(NSString *title) {
     return [NSString stringWithFormat:@"%ld 分钟", (long)(s / 60)];
 }
 
-// 更新按钮标题：附带缓存数据里最新一次的更新时间
+// 更新按钮标题：显示数据更新时间（首次打包种子时间或最近一次更新成功时间）
 - (NSString *)updateBtnTitle {
-    double latest = 0;
+    double latest = [(NSNumber *)self.cfg[@"data_updated_at"] doubleValue];
+    // 打包种子数据的时间：首次安装尚未更新过时显示打包时间
+    NSString *seedPath = [LBBundle() pathForResource:@"entries" ofType:@"json"
+                                        inDirectory:@"data"];
+    if (seedPath) {
+        NSData *sd = [NSData dataWithContentsOfFile:seedPath];
+        NSDictionary *sj = [NSJSONSerialization JSONObjectWithData:sd options:0 error:nil];
+        double st = [(NSNumber *)sj[@"updated"] doubleValue];
+        if (st > latest) latest = st;
+    }
     for (NSDictionary *c in @[[self.owner loadDataSource], [self.owner loadLawsSource]]) {
         double t = [c[@"updated"] isKindOfClass:[NSNumber class]]
                    ? [c[@"updated"] doubleValue] : 0;

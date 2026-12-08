@@ -11,6 +11,7 @@
 import json
 import shutil
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,7 +30,8 @@ def main():
 
     cache = book.load_cache()
     if cache and cache.get("sections"):
-        slim = {"sections": [
+        slim = {"updated": int(time.time()),  # 打包时间：首次安装显示的更新时间
+                "sections": [
             {"no": sec.get("no", i),
              "title": sec.get("title", ""),
              "entries": [{"title": e.get("title", ""), "desc": e.get("desc", "")}
@@ -49,7 +51,8 @@ def main():
         print("laws refresh skip:", e)
     lcache = laws.load_laws_cache()
     if lcache and lcache.get("sections"):
-        lslim = {"sections": [
+        lslim = {"updated": int(time.time()),  # 打包时间：首次安装显示的更新时间
+                 "sections": [
             {"no": sec.get("no"),
              "title": sec.get("title", ""),
              "entries": [{"title": e.get("title", ""), "desc": e.get("desc", "")}

@@ -144,10 +144,9 @@ class SettingsWindow:
     # ------------------------------------------------------------ 数据
 
     def _latest_updated(self):
-        """两个数据缓存中最新的 updated 时间戳；无数据返回 None。"""
-        ts = [float(c["updated"]) for c in (self.cache, self.laws_cache)
-              if c and c.get("updated")]
-        return max(ts) if ts else None
+        """数据更新时间：首次打包种子时间或最近一次更新成功时间；无记录返回 None。"""
+        t = config.data_updated_at(self.cfg)
+        return t or None
 
     def _update_btn_title(self):
         t = self._latest_updated()
@@ -298,6 +297,10 @@ class SettingsWindow:
                 laws.refresh(self.cfg)
             except Exception:
                 pass
+            if self._update_result:
+                # 记录更新成功时间：设置界面显示用
+                self.cfg["data_updated_at"] = time.time()
+                config.save(self.cfg)
             self.root.after(200, self._after_update)
 
         threading.Thread(target=work, daemon=True).start()

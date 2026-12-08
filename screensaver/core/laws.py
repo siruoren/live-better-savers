@@ -40,6 +40,50 @@ ARTICLE_RE = re.compile(r"^\*\*(第[一二三四五六七八九十百千零]+条
 LAW_TITLE_RE = re.compile(r"^#\s+(.+)$")
 MAX_DESC = 200
 
+# 本仓库 books/ 目录的整包镜像（gitflow 每日定时从上游更新后提交）
+MIRROR_REPO = "siruoren/live-better-savers"
+
+
+def mirror_urls():
+    enc = "books/laws.json"
+    return [
+        "https://cdn.jsdelivr.net/gh/%s@main/%s" % (MIRROR_REPO, enc),
+        "https://fastly.jsdelivr.net/gh/%s@main/%s" % (MIRROR_REPO, enc),
+        "https://raw.githubusercontent.com/%s/main/%s" % (MIRROR_REPO, enc),
+    ]
+
+
+def _try_mirror(cfg, force=False):
+    """优先从本仓库 books/ 镜像拉取整包法律 JSON（gitflow 时间判断是否需要更新）。
+
+    镜像 updated/gitflow_updated = gitflow 每日定时任务时间：本地不比镜像旧 →
+    跳过；镜像更新 → 直接作为本地缓存。失败返回 False（回退原抓取链路）。"""
+    try:
+        text, _src = book.fetch_text(mirror_urls(), cfg.get("proxy", ""),
+                                     cfg.get("retries", 3), timeout=20)
+        data = json.loads(text)
+        secs = data.get("sections")
+        if not secs:
+            return False
+        remote_ts = float(data.get("updated") or 0) or time.time()
+        if not force:
+            try:
+                local = json.loads(config.LAWS_CACHE_PATH.read_text(encoding="utf-8"))
+                if float(local.get("updated") or 0) >= remote_ts:
+                    return True  # 本地已是最新，无需更新
+            except Exception:
+                pass
+        cache = {"updated": remote_ts,
+                 "gitflow_updated": float(data.get("gitflow_updated") or remote_ts),
+                 "source": "repo-mirror", "repo": data.get("repo", LAWS_REPO),
+                 "laws": data.get("laws", 0), "sections": secs}
+        tmp = config.LAWS_CACHE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(config.LAWS_CACHE_PATH)
+        return True
+    except Exception:
+        return False
+
 
 def raw_law_urls(path: str):
     enc = book.urllib.parse.quote(path)
@@ -167,8 +211,13 @@ def parse_law(text: str, law_index: int = 0):
     return law_title, sections
 
 
-def refresh(cfg, force=False):
-    """抓取并解析全部法律，写 laws.json。全部失败返回 False（不动旧缓存）。"""
+def refresh(cfg, force=False, mirror=True):
+    """抓取并解析全部法律，写 laws.json。全部失败返回 False（不动旧缓存）。
+
+    mirror=True 时优先用本仓库 books/laws.json 整包镜像（gitflow 每日更新）；
+    mirror=False 强制走原始上游链路（gitflow 任务自身抓取时用）。"""
+    if mirror and _try_mirror(cfg, force=force):
+        return True
     proxy, retries = cfg.get("proxy", ""), cfg.get("retries", 3)
     files = list_law_files(proxy, retries)
     if not files:

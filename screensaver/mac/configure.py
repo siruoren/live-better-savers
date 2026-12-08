@@ -192,10 +192,9 @@ class SheetController(NSObject):
     # ---- 工具 ----
 
     def _latest_updated(self):
-        """两个数据缓存中最新的 updated 时间戳；无数据返回 None。"""
-        ts = [float(c["updated"]) for c in (self.cache, self.laws_cache)
-              if c and c.get("updated")]
-        return max(ts) if ts else None
+        """数据更新时间：首次打包种子时间或最近一次更新成功时间；无记录返回 None。"""
+        t = config.data_updated_at(self.cfg)
+        return t or None
 
     def _update_btn_title(self):
         t = self._latest_updated()
@@ -382,6 +381,11 @@ class SheetController(NSObject):
             laws.refresh(cfg_snapshot)
         except Exception:
             pass
+        if ok:
+            # 记录更新成功时间：设置界面显示用
+            import time as _time
+            cfg_snapshot["data_updated_at"] = _time.time()
+            config.save(cfg_snapshot)
         self.performSelectorOnMainThread_withObject_waitUntilDone_(
             "updateDone:", bool(ok), False)
 

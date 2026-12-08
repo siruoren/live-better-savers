@@ -42,7 +42,11 @@ screensaver/
 ├── setup.py               # py2app 配置（LiveBetterHelper.app）
 └── requirements.txt
 .github/workflows/
-└── build-screensaver.yml  # CI：双平台自动构建 + Artifact / 自动 Release
+├── build-screensaver.yml  # CI：双平台自动构建 + Artifact / 自动 Release
+└── update-books.yml       # gitflow：每天凌晨 1 点更新 books/ 数据 JSON
+books/                     # 数据镜像（better-life.json / laws.json，屏保优先从这里下载）
+scripts/
+└── update_books.py        # 手动/定时数据更新脚本（抓上游 → 写 books/）
 ```
 
 ## macOS 架构说明
@@ -117,11 +121,36 @@ Windows：`%APPDATA%\LiveBetter\config.json`）：
 | `dim` | 0.45 | 背景压暗程度 0~1 |
 | `shuffle` | true | 条目显示顺序：true=随机，false=按顺序轮播 |
 | `transition` | cover | 切换效果：cover=覆盖（从底部升起，文字淡入）fade=淡化 none=直接切换 |
+| `data_updated_at` | 0 | 最近一次数据更新成功的时间戳；未更新过时界面显示打包种子数据的时间 |
 | `proxy` | 空 | 代理地址（如 `http://127.0.0.1:7890`）；空 = 沿用环境变量 |
 | `retries` | 3 | 下载失败重试轮数 |
 
 数据缓存同目录：`entries.json` / `laws.json` / `wallpaper_YYYYMMDD.jpg`，
 距上次检查超过 24h 会后台惰性刷新。
+
+## 数据来源与每日更新（gitflow）
+
+条目数据抓取自以下上游 GitHub 仓库：
+
+| 数据 | 上游仓库 | 说明 |
+|---|---|---|
+| 人生指南 | [eternity4719/HowToLiveBetter](https://github.com/eternity4719/HowToLiveBetter) | 31 节 729 条「性价比人生指南」 |
+| 法律 | [risshun/Chinese_Laws](https://github.com/risshun/Chinese_Laws) | 现行中国法律全文 |
+
+### 仓库内镜像 books/
+
+- `books/better-life.json` / `books/laws.json`：与屏保缓存相同的 JSON 结构
+  （`sections` + `updated`），另加 `gitflow_updated` 时间戳
+- 每天北京时间凌晨 1 点，[update-books.yml](.github/workflows/update-books.yml)
+  定时任务从上述上游仓库抓取最新数据并自动提交到 `books/`（也可手动触发）
+- 手动更新：`python scripts/update_books.py`
+
+### 屏保端下载与更新判断
+
+- 屏保运行时**优先从本仓库镜像下载**这两份 JSON（raw.githubusercontent.com /
+  jsdelivr 多源容灾），失败才回退到上游仓库逐文件抓取
+- 镜像 JSON 中的 `updated` / `gitflow_updated` 用于判断本地缓存是否需要更新：
+  本地缓存时间 ≥ 镜像时间 → 跳过（不重复下载）；镜像更新 → 直接替换本地缓存
 
 ## 数据源与解析口径
 
