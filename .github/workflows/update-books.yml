@@ -27,6 +27,8 @@ jobs:
 
       - name: Fetch upstream and write books/*.json
         run: python scripts/update_books.py
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # GitHub API 列表限额
 
       - name: Commit if changed
         run: |

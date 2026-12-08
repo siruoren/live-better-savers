@@ -27,16 +27,19 @@ def _opener(proxy: str) -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(handler)
 
 
-def fetch_text(urls, proxy="", retries=3, timeout=20):
+def fetch_text(urls, proxy="", retries=3, timeout=20, headers=None):
     """按 urls 顺序尝试（镜像回退），整体循环 retries 轮，指数退避。
 
     返回 (text, 成功的 url)；全部失败抛 RuntimeError（附最后一次错误）。
     """
+    base_headers = {"User-Agent": "LiveBetter-Saver/1.0"}
+    if headers:
+        base_headers.update(headers)
     last_err = None
     for attempt in range(max(1, retries)):
         for url in urls:
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": "LiveBetter-Saver/1.0"})
+                req = urllib.request.Request(url, headers=base_headers)
                 with _opener(proxy).open(req, timeout=timeout) as resp:
                     return resp.read().decode("utf-8", "replace"), url
             except Exception as e:  # 网络/代理/404 都算失败，换下一个源

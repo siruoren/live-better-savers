@@ -71,8 +71,21 @@ COST_W = {
 RATIO_ORDER = {"极高": 0, "高": 1, "一般": 2}
 
 
+def _gh_api_headers():
+    """GitHub API 请求头：CI 环境用 GITHUB_TOKEN 提升限额。"""
+    import os
+    h = {"Accept": "application/vnd.github+json"}
+    tok = os.environ.get("GITHUB_TOKEN")
+    if tok:
+        h["Authorization"] = "Bearer %s" % tok
+    return h
+
+
 def list_book_files(proxy="", retries=3):
-    """枚举上游 book/ 目录下的 markdown 文件名（如 book/01-睡眠.md）。"""
+    """枚举上游 book/ 目录下的 markdown 文件名（如 book/01-睡眠.md）。
+
+    jsdelivr 目录 API 有 CDN 缓存可能滞后；再并上 GitHub contents API 保证
+    拿到最新文件清单（新章节不会漏）。"""
     listing_urls = [
         "https://data.jsdelivr.com/v1/packages/gh/%s@main?structure=flat" % BOOK_UPSTREAM,
     ]
@@ -86,7 +99,20 @@ def list_book_files(proxy="", retries=3):
     except Exception:
         pass
 
-    if not files:  # 列表 API 失败：退化成逐个探测 01..40
+    try:  # GitHub contents API（最新，不受 jsdelivr 缓存影响）
+        text, _src = book.fetch_text(
+            ["https://api.github.com/repos/%s/contents/book" % BOOK_UPSTREAM],
+            proxy, retries, headers=_gh_api_headers())
+        for f in json.loads(text):
+            n = str(f.get("name", ""))
+            if re.match(r"^[0-9][0-9]-.*\.md$", n):
+                p = "book/%s" % n
+                if p not in files:
+                    files.append(p)
+    except Exception:
+        pass
+
+    if not files:  # 两个列表源都挂：退化成逐个探测 01..40
         probe = ["book/%02d.md" % n for n in range(1, 41)]
 
         def ok(path):
@@ -273,12 +299,13 @@ def list_law_files(proxy="", retries=3):
     except Exception:
         pass
     if not files:
-        # 退化：GitHub API 逐目录列出
+        # 退化：GitHub API 逐目录列出（GITHUB_TOKEN 可提升限额）
         for d in LAW_DIRS:
             try:
                 url = ("https://api.github.com/repos/%s/contents/%s"
                        % (LAW_UPSTREAM, book.urllib.parse.quote(d)))
-                text, _ = book.fetch_text([url], proxy, 1, timeout=15)
+                text, _ = book.fetch_text([url], proxy, 1, timeout=15,
+                                          headers=_gh_api_headers())
                 for f in json.loads(text):
                     n = str(f.get("name", ""))
                     if n.endswith(".md") and "已失效" not in n:
