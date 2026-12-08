@@ -1,10 +1,12 @@
-name: build-screensaver
+name: build-packages
 
-# 自动打包屏保单文件：
+# 自动打包双平台安装文件：
 #   - macOS：LiveBetter.saver（zip 压缩分发，解压双击安装）
+#            LiveBetterWallpaper.dmg（动态壁纸，拖拽安装）
 #   - Windows：LiveBetter.scr（右键安装）
+#              LiveBetterWallpaper.msi（动态壁纸，含开机自启快捷方式）
 # 构建产物一律上传为 Artifact；打 tag（v*）/手动勾选/每周定时构建时，
-# 用内置 GITHUB_TOKEN 自动创建 GitHub Release 并附上两个安装文件。
+# 用内置 GITHUB_TOKEN 自动创建 GitHub Release 并附上四个安装文件。
 on:
   push:
     branches:
@@ -26,11 +28,11 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-screensaver
+  group: build-packages
   cancel-in-progress: false
 
 jobs:
-  macos:
+  macos-saver:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +56,27 @@ jobs:
           path: screensaver/dist/LiveBetter.saver.zip
           if-no-files-found: error
 
-  windows:
+  macos-wallpaper:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build wallpaper DMG
+        env:
+          PYTHON: python3
+        run: cd wallpaper && chmod +x ./build_mac.sh && ./build_mac.sh --no-install
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveBetter-macOS-wallpaper-dmg
+          path: wallpaper/dist/LiveBetterWallpaper.dmg
+          if-no-files-found: error
+
+  windows-saver:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -73,8 +95,31 @@ jobs:
           path: screensaver/dist/LiveBetter.scr
           if-no-files-found: error
 
+  windows-wallpaper:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install WiX v5 (v7 起需接受 OSMF EULA，固定 v5.0.2 免费)
+        shell: pwsh
+        run: dotnet tool install --global wix --version 5.0.2
+
+      - name: Build wallpaper exe + MSI
+        shell: cmd
+        run: cd wallpaper && build_win.bat
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveBetter-Windows-wallpaper-msi
+          path: wallpaper/dist/LiveBetterWallpaper.msi
+          if-no-files-found: error
+
   release:
-    needs: [macos, windows]
+    needs: [macos-saver, macos-wallpaper, windows-saver, windows-wallpaper]
     # 打 tag 推送、每周定时构建、手动触发勾选「release」时，自动发 Release
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
@@ -89,7 +134,17 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          name: LiveBetter-macOS-wallpaper-dmg
+          path: artifacts/mac
+
+      - uses: actions/download-artifact@v4
+        with:
           name: LiveBetter-Windows-scr
+          path: artifacts/win
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: LiveBetter-Windows-wallpaper-msi
           path: artifacts/win
 
       - name: Create GitHub Release
@@ -100,11 +155,13 @@ jobs:
           if [ -n "${GITHUB_REF_NAME:-}" ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
             TAG="$GITHUB_REF_NAME"
           else
-            TAG="screensaver-$(date +%Y%m%d)"
+            TAG="build-$(date +%Y%m%d)"
           fi
           gh release create "$TAG" \
             --target "$GITHUB_SHA" \
-            --title "屏保安装包 $TAG" \
-            --notes "自动构建：macOS 解压 LiveBetter.saver.zip 后双击 LiveBetter.saver 安装；Windows 右键 .scr 安装。" \
+            --title "安装包 $TAG" \
+            --notes "自动构建。屏保：macOS 解压 LiveBetter.saver.zip 后双击 LiveBetter.saver 安装；Windows 右键 .scr 安装。动态壁纸：macOS 双击 DMG 拖入 Applications；Windows 双击 MSI 安装（含开机自启）。" \
             "artifacts/mac/LiveBetter.saver.zip" \
-            "artifacts/win/LiveBetter.scr"
+            "artifacts/mac/LiveBetterWallpaper.dmg" \
+            "artifacts/win/LiveBetter.scr" \
+            "artifacts/win/LiveBetterWallpaper.msi"
