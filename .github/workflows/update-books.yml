@@ -20,8 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main   # 显式检出分支，避免 detached HEAD 导致 push 失败
+
 
       - uses: actions/setup-python@v5
         with:
