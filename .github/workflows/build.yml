@@ -106,9 +106,7 @@ jobs:
 
       - name: Install WiX v5 (v7 起需接受 OSMF EULA，固定 v5.0.2 免费)
         shell: pwsh
-        run: |
-          dotnet tool install --global wix --version 5.0.2
-          wix extension add -g WixToolset.Util.wixext -v 5.0.2
+        run: dotnet tool install --global wix --version 5.0.2
 
       - name: Build wallpaper exe + MSI
         shell: cmd

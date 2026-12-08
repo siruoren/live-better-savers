@@ -28,7 +28,7 @@ where wix >nul 2>nul
 if errorlevel 1 (
   echo 未找到 wix 工具集，跳过 MSI 打包（CI 会先执行 dotnet tool install --global wix）
 ) else (
-  wix extension add -g WixToolset.Util.wixext >nul 2>nul
+  rem MSI 定义只用基础 schema，无需额外 wix extension
   wix build -arch x64 -define "ExePath=%~dp0dist\LiveBetterWallpaper.exe" ^
     installer\LiveBetterWallpaper.wxs -o dist\LiveBetterWallpaper.msi
   if errorlevel 1 exit /b 1
