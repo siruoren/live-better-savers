@@ -2,3 +2,6 @@
 .trae/**
 books/**
 **/.venv
+.github/workflows/update-books.yml
+**/build
+**/dist

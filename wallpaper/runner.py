@@ -13,10 +13,14 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "screensaver"))
 
 from core import bing, config  # noqa: E402
-from wallpaper import entry_pool, render_wallpaper, screen_size, setter  # noqa: E402
+import entry_pool  # noqa: E402
+import render_wallpaper  # noqa: E402
+import screen_size  # noqa: E402
+import setter  # noqa: E402
 
 TICK_SECONDS = 20
 _LOG = config.app_dir() / "wallpaper.log"
@@ -64,12 +68,11 @@ def change_now(cfg=None) -> None:
     # 每个屏幕渲染一张（Windows 为单图铺所有屏）
     state["index"] = random.randrange(len(entries)) if cfg.get("shuffle", True) else 0
     idx = state["index"]
-    paths = []
+    images = []
     for size in sizes:
-        img = render_wallpaper.render_wallpaper(entries[idx], size, cfg,
-                                                wp.get("path") if wp else None)
-        paths.append(setter.save_rendered(img))
-    setter.set_wallpaper(paths)
+        images.append(render_wallpaper.render_wallpaper(
+            entries[idx], size, cfg, wp.get("path") if wp else None))
+    setter.apply(images)
 
     stamp = datetime.datetime.now().isoformat(timespec="seconds")
     config.set_wallpaper_settings(cfg, {"last_change_iso": stamp})
@@ -109,13 +112,12 @@ def run_forever() -> None:
                     idx = _pick_entry(entries, state)
                     state["index"] = idx
                     wp = bing.get_wallpaper(cfg)
-                    paths = []
+                    images = []
                     for size in sizes:
-                        img = render_wallpaper.render_wallpaper(
+                        images.append(render_wallpaper.render_wallpaper(
                             entries[idx], size, cfg,
-                            wp.get("path") if wp else None)
-                        paths.append(setter.save_rendered(img))
-                    setter.set_wallpaper(paths)
+                            wp.get("path") if wp else None))
+                    setter.apply(images)
                     stamp = datetime.datetime.now().isoformat(timespec="seconds")
                     config.set_wallpaper_settings(cfg, {"last_change_iso": stamp})
                     config.save(cfg)

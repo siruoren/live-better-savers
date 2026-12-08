@@ -10,10 +10,11 @@ import sys
 import traceback
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "screensaver"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))          # wallpaper 自身模块
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "screensaver"))  # 复用 core
 
 from core import config  # noqa: E402
-from wallpaper import runner  # noqa: E402
+import runner  # noqa: E402
 
 
 def main():
