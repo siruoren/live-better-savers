@@ -247,6 +247,25 @@ def run_screensaver(cfg):
 
 # ---------------------------------------------------------------- 预览小窗（/p）
 
+def _embed_into_hwnd(root, hwnd, w, h):
+    """把 tk 根窗口真正嵌入屏保宿主窗口（/p 预览）。
+
+    此前直接对 root.winfo_id() SetParent，而带标题栏的真正顶层窗口
+    （winfo_id 的父窗口）仍留在桌面 → 桌面上出现一个独立小弹窗。
+    这里找到顶层 HWND、去掉标题栏边框后再挂进宿主窗口。"""
+    u32 = ctypes.windll.user32
+    root.overrideredirect(True)
+    root.update_idletasks()
+    top = u32.GetParent(root.winfo_id()) or root.winfo_id()
+    GWL_STYLE = -16
+    style = u32.GetWindowLongW(top, GWL_STYLE)
+    style &= ~(0x00C00000 | 0x00040000)  # WS_CAPTION | WS_THICKFRAME
+    u32.SetWindowLongW(top, GWL_STYLE, style)
+    u32.SetParent(top, hwnd)
+    # SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW，尺寸对齐预览区
+    u32.SetWindowPos(top, 0, 0, 0, w, h, 0x4 | 0x20 | 0x40)
+
+
 def run_preview(cfg, hwnd):
     """显示属性里的预览小窗：与 mac 预览行为对齐——10 秒换一条（覆盖动画 +
     文字淡入）、随机/顺序跟随配置、时钟每分钟刷新。"""
@@ -392,7 +411,7 @@ def run_preview(cfg, hwnd):
     threading.Thread(target=pre_render_next, daemon=True).start()
     root.after(500, on_tick)
     try:
-        ctypes.windll.user32.SetParent(root.winfo_id(), hwnd)
+        _embed_into_hwnd(root, hwnd, w, h)
     except Exception:
         pass
     root.mainloop()

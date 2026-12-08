@@ -87,7 +87,12 @@ build_win.bat
 ```
 
 流程：建 venv → 装依赖 → `core\prepare.py` 生成种子 → PyInstaller onefile 打包
-→ 复制为 `dist\LiveBetter.scr`。安装：右键 `.scr` → 安装；或双击预览。
+→ 复制为 `dist\LiveBetter.scr`。安装：
+- 仅桌面屏保：右键 `.scr` → 安装；或双击预览
+- 锁屏（安全桌面）也生效：右键 `install_win_admin.bat` → 以管理员身份运行
+  （把 `.scr` 装进 `System32` 并启用；锁屏后屏保由 SYSTEM 账户执行，只有
+  System32 里的包才能启动。用户配置会自动镜像到 `%PROGRAMDATA%\LiveBetter`，
+  供 SYSTEM 会话读取）
 
 ## CI / 自动发布
 

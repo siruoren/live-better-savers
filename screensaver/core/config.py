@@ -132,6 +132,23 @@ CONFIG_PATH = app_dir() / "config.json"
 CACHE_PATH = app_dir() / "entries.json"
 LAWS_CACHE_PATH = app_dir() / "laws.json"
 
+
+def _win_mirror_dir() -> "Path | None":
+    """Windows 镜像目录（%PROGRAMDATA%/LiveBetter）。
+
+    锁屏时屏保运行在安全桌面、以 SYSTEM 账户执行，此时 %APPDATA% 指向
+    SYSTEM 自己的 profile，读不到用户配置；ProgramData 对 SYSTEM 和普通
+    用户都可见，作为配置镜像让锁屏后的屏保也能应用用户的选择。"""
+    if os.name != "nt":
+        return None
+    base = os.environ.get("PROGRAMDATA") or "C:\\ProgramData"
+    d = Path(base) / "LiveBetter"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        return None
+    return d
+
 DEFAULT_SOURCES = {
     "book": {"enabled": True, "sections": []},   # 高性价比人生指南（31 节）
     "laws": {"enabled": False, "sections": [],   # 中国法律（按部归组 groups）
@@ -140,13 +157,18 @@ DEFAULT_SOURCES = {
 
 
 def _config_candidates() -> list:
-    """配置候选路径：真实主目录 + macOS 屏保宿主容器（沙箱里保存会落到后者）。"""
+    """配置候选路径：真实主目录 + macOS 屏保宿主容器（沙箱里保存会落到后者）
+    + Windows ProgramData 镜像（锁屏安全桌面读取）。"""
     paths = [CONFIG_PATH]
     if sys.platform == "darwin":
         c = (Path.home() / "Library/Containers/com.apple.ScreenSaver.Engine."
                           "legacyScreenSaver/Data/Library/Application Support/"
                           "LiveBetter/config.json")
         paths.append(c)
+    if os.name == "nt":
+        m = _win_mirror_dir()
+        if m:
+            paths.append(m / "config.json")
     return paths
 
 
@@ -172,14 +194,25 @@ def load() -> dict:
 
 
 def save(cfg: dict) -> None:
+    payload = {k: cfg.get(k, DEFAULTS[k]) for k in DEFAULTS}
+    payload["sources"] = normalize_sources(cfg)
     try:
-        data = {k: cfg.get(k, DEFAULTS[k]) for k in DEFAULTS}
-        data["sources"] = normalize_sources(cfg)
         tmp = CONFIG_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(CONFIG_PATH)
     except Exception:
         pass
+    if os.name == "nt":
+        # 镜像到 ProgramData：锁屏安全桌面（SYSTEM 账户）从这里读用户配置
+        try:
+            m = _win_mirror_dir()
+            if m:
+                tmp = m / "config.json.tmp"
+                tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                               encoding="utf-8")
+                tmp.replace(m / "config.json")
+        except Exception:
+            pass
 
 
 def data_is_stale(cfg: dict, max_age_seconds: int = 86400) -> bool:

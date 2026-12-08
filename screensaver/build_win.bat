@@ -26,4 +26,5 @@ if errorlevel 1 exit /b 1
 copy /y dist\LiveBetter.exe dist\LiveBetter.scr >nul
 echo.
 echo 完成：dist\LiveBetter.scr
-echo 安装：右键 LiveBetter.scr -^> 安装；或双击预览
+echo 安装（仅桌面屏保）：右键 LiveBetter.scr -^> 安装；或双击预览
+echo 安装（锁屏也生效，需管理员）：右键 install_win_admin.bat -^> 以管理员身份运行
