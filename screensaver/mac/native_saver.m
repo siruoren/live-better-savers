@@ -433,7 +433,6 @@ static NSString *LBLawGroupOf(NSString *title) {
     title.font = [NSFont fontWithName:@"PingFangSC-Semibold" size:title.font.pointSize]
                  ?: [NSFont fontWithName:@"PingFangSC-Medium" size:title.font.pointSize]
                  ?: [NSFont boldSystemFontOfSize:title.font.pointSize];
-    title.lineBreakMode = NSLineBreakByClipping;  // 单行显示，字号由 fitTitleFont 自适应
     if (tiny) {
         // 标题最多两行，垂直居中
         CGFloat th = h * 0.52;
@@ -470,24 +469,6 @@ static NSString *LBLawGroupOf(NSString *title) {
     [self addSubview:clock]; [self addSubview:credit];
     self.viewsBuilt = YES;
     LBLog(@"preview views built");
-}
-
-// 标题单行自适应字号：整串测量单行宽度，超宽时逐步缩小字体（不换行、不截断）
-- (void)fitTitleFont:(NSString *)title {
-    NSTextField *tf = self.titleField;
-    if (!tf || !title.length) return;
-    CGFloat boxW = tf.frame.size.width;
-    NSFont *base = tf.font;
-    CGFloat s = base.pointSize;
-    CGFloat minS = MAX(8.0, tf.frame.size.height * 0.12);
-    while (s > minS) {
-        NSFont *f = [NSFont fontWithName:base.fontName size:s] ?: [NSFont systemFontOfSize:s];
-        CGFloat one = [title sizeWithAttributes:@{NSFontAttributeName: f}].width;
-        if (one <= boxW) break;
-        s -= 1;
-    }
-    s = MAX(s, minS);
-    tf.font = [NSFont fontWithName:base.fontName size:s] ?: [NSFont systemFontOfSize:s];
 }
 
 // 描述文字自适应字号：从当前字号起逐步缩小，保证完整显示在 descField 固定区域内
@@ -530,7 +511,6 @@ static NSString *LBLawGroupOf(NSString *title) {
         [meta appendFormat:@"   性价比 %@", ratio];
     [self.metaField setStringValue:meta];
     [self.titleField setStringValue:e[@"title"] ?: @""];
-    [self fitTitleFont:e[@"title"] ?: @""];
     NSString *desc = e[@"desc"] ?: @"";  // 条文完整显示，不截断
     [self.descField setStringValue:desc];
     [self fitDescFont:desc];
@@ -583,7 +563,6 @@ static NSString *LBLawGroupOf(NSString *title) {
         // 新文案就位，先放到屏幕底部外（透明）
         [self.metaField setStringValue:meta];
         [self.titleField setStringValue:title];
-        [self fitTitleFont:title];
         [self.descField setStringValue:desc];
         [self fitDescFont:desc];
         [self.clockField setStringValue:clock];
@@ -653,7 +632,6 @@ static NSString *LBLawGroupOf(NSString *title) {
     [[NSAnimationContext currentContext] setCompletionHandler:^{
         [self.metaField setStringValue:meta];
         [self.titleField setStringValue:title];
-        [self fitTitleFont:title];
         [self.descField setStringValue:desc];
         [self fitDescFont:desc];
         [self.clockField setStringValue:clock];
