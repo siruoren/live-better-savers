@@ -82,6 +82,14 @@ static BOOL LBWriteJSON(id obj, NSString *path) {
     return NO;
 }
 
+// 右下角页脚：当前年月日 + 周几（如「2026年12月9日 星期二」）
+static NSString *LBDateText(void) {
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = [[NSLocale alloc] initWithLocaleIdentifier:@"zh_CN"];
+    [fmt setDateFormat:@"yyyy年M月d日 EEEE"];
+    return [fmt stringFromDate:[NSDate date]];
+}
+
 // 最近缓存的壁纸：真实主目录 wallpaper_*.jpg 中日期最新的，否则包内种子。
 static NSImage *LBWallpaperImage(NSBundle *bundle) {
     NSString *dir = [LBRealHome() stringByAppendingPathComponent:
@@ -452,7 +460,7 @@ static NSString *LBLawGroupOf(NSString *title) {
     if (!tiny) {
         credit.alignment = NSTextAlignmentRight;
         [credit setFrame:NSMakeRect(w * 0.085, h * 0.03, w * 0.80, h * 0.035)];
-        [credit setStringValue:@"高性价比人生指南 · 每日更新"];
+        [credit setStringValue:LBDateText()];
     }
 
     self.metaField = meta; self.titleField = title; self.descField = desc;
@@ -509,6 +517,7 @@ static NSString *LBLawGroupOf(NSString *title) {
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     [fmt setDateFormat:@"HH:mm"];
     [self.clockField setStringValue:[fmt stringFromDate:[NSDate date]]];
+    [self.creditField setStringValue:LBDateText()];
     self.shownSince = [NSDate date];
     [self setNeedsDisplay:YES];
 }
@@ -557,6 +566,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         [self.descField setStringValue:desc];
         [self fitDescFont:desc];
         [self.clockField setStringValue:clock];
+        [self.creditField setStringValue:LBDateText()];
         NSInteger k = 0;
         for (NSView *v in fields) {
             if (![v isKindOfClass:[NSTextField class]]) continue;
@@ -625,6 +635,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         [self.descField setStringValue:desc];
         [self fitDescFont:desc];
         [self.clockField setStringValue:clock];
+        [self.creditField setStringValue:LBDateText()];
         [NSAnimationContext beginGrouping];
         [[NSAnimationContext currentContext] setDuration:0.50];
         for (NSView *v in fields)

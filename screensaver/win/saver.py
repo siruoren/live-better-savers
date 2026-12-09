@@ -20,7 +20,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import bing, book, config, render  # noqa: E402
 
-FOOTER = "高性价比人生指南 · 每日更新"
+def _footer_text():
+    return config.date_text()  # 右下角：当前年月日 + 周几
 FADE_FRAMES, FADE_INTERVAL_MS = 18, 33  # 兼容旧名（覆盖动画帧参数）
 
 
@@ -50,7 +51,7 @@ def placeholder_entry():
 def _render_at(entry, size, cfg, wp, draw_text=True):
     try:
         return render.render_slide(entry, size, cfg, wp.get("path") if wp else None,
-                                   show_clock=True, footer=FOOTER, draw_text=draw_text)
+                                   show_clock=True, footer=_footer_text(), draw_text=draw_text)
     except Exception:
         return render.fallback_background(size)
 

@@ -241,3 +241,11 @@ def save(cfg: dict) -> None:
 def data_is_stale(cfg: dict, max_age_seconds: int = 86400) -> bool:
     """距上次检查超过 max_age（默认 24h）就需要刷新。"""
     return time.time() - cfg.get("last_data_check", 0) > max_age_seconds
+
+
+def date_text():
+    """右下角页脚文字：当前年月日 + 周几（如「2026年12月9日 星期二」）。"""
+    import datetime
+    d = datetime.date.today()
+    return "%d年%d月%d日 星期%s" % (
+        d.year, d.month, d.day, "一二三四五六日"[d.weekday()])

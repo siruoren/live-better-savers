@@ -192,13 +192,15 @@ def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer=
         d.text((x0, y), ln, font=desc_font, fill=(235, 235, 245, 205))
         y += dlh
 
-    # 页脚：左下角时钟 / 底部信息，右下角版权
+    # 页脚：左下角时钟；右下角日期（年月日 + 周几）
     small_font = textfonts.load(max(7, int(h * 0.018)), "light")
     if show_clock:
         d.text((int(w * 0.085), int(h * 0.90)), time.strftime("%H:%M"),
                font=small_font, fill=(235, 235, 245, 165))
     if footer:
-        d.text((x0, int(h * 0.945)), footer, font=small_font, fill=(235, 235, 245, 120))
+        tw = d.textlength(footer, font=small_font)
+        d.text((int(w * 0.915) - tw, int(h * 0.945)), footer,
+               font=small_font, fill=(235, 235, 245, 120))
 
     # 软阴影：把文字层复制成黑色并高斯模糊，垫在文字下面
     alpha = layer.split()[3]

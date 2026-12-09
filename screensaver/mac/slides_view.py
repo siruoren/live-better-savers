@@ -31,7 +31,6 @@ from Foundation import NSData, NSRange, NSTimer
 
 from core import bing, book, config
 
-FOOTER = "高性价比人生指南 · 每日更新"
 FADE_OUT, FADE_IN = 0.9, 0.9
 
 GRADE_COLORS = {"A": (61, 214, 140), "B": (249, 180, 78), "C": (168, 172, 180)}
@@ -200,6 +199,7 @@ class SlidesView(NSView):
                 if minute != self._saver_clock_minute:
                     self._saver_clock_minute = minute
                     self._saver_clock.setStringValue_(minute)
+                    self._saver_credit.setStringValue_(config.date_text())  # 跨天刷新
         except Exception:
             pass
 
@@ -226,8 +226,7 @@ class SlidesView(NSView):
             except Exception:
                 pass
             if self._saver_wp and self._saver_wp.get("copyright"):
-                self._saver_credit.setStringValue_(
-                    "%s ｜ %s" % (FOOTER, self._saver_wp["copyright"]))
+                self._saver_credit.setStringValue_(config.date_text())
             if self._saver_entries:
                 self._saver_show_entry(self._saver_entries[self._saver_index])
             else:
@@ -297,9 +296,7 @@ class SlidesView(NSView):
         container.addSubview_(clock)
         self._saver_clock = clock
 
-        credit_text = FOOTER
-        if self._saver_wp and self._saver_wp.get("copyright"):
-            credit_text = "%s ｜ %s" % (FOOTER, self._saver_wp["copyright"])
+        credit_text = config.date_text()  # 右下角：年月日 + 周几
         credit = NSTextField.labelWithString_(credit_text)
         credit.setFont_(_font(FONT_REG_CANDIDATES, small))
         credit.setTextColor_(_color((235, 235, 245, 115)))
