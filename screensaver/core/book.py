@@ -181,8 +181,10 @@ def _sync_laws(cfg, mts, files, force=False):
             old.update(updated=mts, gitflow_updated=mts, files=law_files)
             _write_json(config.LAWS_CACHE_PATH, old)
         return True
+    # 旧整包缓存（无 file 标记）的节由 law/*.json 全量替代，直接丢弃，避免重复；
+    # 带文件标记的旧节按增量保留（todo 中的由下载结果/旧数据回退补回）
     secs = [s for s in old_secs
-            if s.get("file") not in todo and s.get("file") not in gone]
+            if s.get("file") and s.get("file") not in todo and s.get("file") not in gone]
 
     # 并行下载有更新的法律文件（清单驱动：内容未变的文件清单时间不变，天然跳过）
     results, failed = {}, 0
