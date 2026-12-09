@@ -21,7 +21,6 @@ DEFAULTS = {
     "retries": 3,              # 下载失败重试轮数
     "last_data_check": 0,      # 上次检查数据更新的时间戳
     "last_wallpaper_date": "", # 已缓存壁纸对应的 Bing 日期（YYYYMMDD）
-    "wallpaper": None,         # 动态桌面壁纸配置节 {enabled, interval_minutes, last_change_iso}
 }
 
 
@@ -242,34 +241,3 @@ def save(cfg: dict) -> None:
 def data_is_stale(cfg: dict, max_age_seconds: int = 86400) -> bool:
     """距上次检查超过 max_age（默认 24h）就需要刷新。"""
     return time.time() - cfg.get("last_data_check", 0) > max_age_seconds
-
-
-WALLPAPER_DEFAULTS = {
-    "enabled": True,          # 动态壁纸开关
-    "interval_minutes": 30,   # 壁纸更换间隔（分钟），下限 1
-    "last_change_iso": "",    # 最近一次更换成功的时间（ISO 格式）
-}
-
-
-def wallpaper_settings(cfg: dict) -> dict:
-    """动态壁纸配置：合并用户配置与默认值，间隔下限 clamp 到 1 分钟。"""
-    user = cfg.get("wallpaper")
-    out = dict(WALLPAPER_DEFAULTS)
-    if isinstance(user, dict):
-        for k in WALLPAPER_DEFAULTS:
-            if k in user and user[k] is not None:
-                out[k] = user[k]
-    try:
-        out["interval_minutes"] = max(1, int(out["interval_minutes"]))
-    except (TypeError, ValueError):
-        out["interval_minutes"] = WALLPAPER_DEFAULTS["interval_minutes"]
-    out["enabled"] = bool(out["enabled"])
-    return out
-
-
-def set_wallpaper_settings(cfg: dict, wp: dict) -> dict:
-    """把动态壁纸配置写回 cfg（供 save 持久化 last_change_iso 等）。"""
-    merged = wallpaper_settings(cfg)
-    merged.update(wp)
-    cfg["wallpaper"] = merged
-    return cfg
