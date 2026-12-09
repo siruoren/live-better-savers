@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
-"""人生指南数据下载：只从本仓库 books/better-life.json 整包镜像下载并缓存。
+"""书数据下载：按本仓库 books/savers_books.list 清单增量下载并缓存。
 
-镜像由 gitflow 每日定时任务（scripts/update_books.py，上游地址在该脚本内维护）
-从原始上游抓取后提交；屏保端用 updated/gitflow_updated 判断本地缓存是否需要更新。
+清单由 gitflow 每日定时任务（scripts/update_books.py，上游地址在该脚本内维护）
+生成，头部记录整体更新时间。人生指南与法律的下载解析逻辑一致，统一在本模块：
+  better-life.json → 人生指南整包（写 entries.json）
+  law/部名.json    → 每部法律一个文件（合并写 laws.json）
+屏保端先下载清单对比时间，有更新的文件才逐个下载；core/laws.py 只负责
+法律 markdown 解析与缓存读取。
 """
 import json
 import re
@@ -10,6 +14,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -51,60 +56,164 @@ def fetch_text(urls, proxy="", retries=3, timeout=20, headers=None):
 
 # ---------------------------------------------------------------- 镜像地址
 
-# 本仓库 books/ 目录的整包镜像（gitflow 每日定时从上游更新后提交）
+# 本仓库 books/ 目录的镜像（gitflow 每日定时从上游更新后提交）：
+#   savers_books.list    清单（# updated: 整体时间；每行 文件名|更新时间）
+#   better-life.json     高性价比人生指南整包（一本书）
+#   law/部名.json        每部法律一个文件（一本书）
 MIRROR_REPO = "siruoren/live-better-savers"
+BOOK_FILE = "better-life.json"
+LAW_DIR = "law/"
+LAW_REPO = "risshun/Chinese_Laws"  # 法律上游仓库（仅作缓存信息记录）
+
+
+def manifest_urls():
+    enc = "savers_books.list"
+    return [
+        "https://cdn.jsdelivr.net/gh/%s@main/books/%s" % (MIRROR_REPO, enc),
+        "https://fastly.jsdelivr.net/gh/%s@main/books/%s" % (MIRROR_REPO, enc),
+        "https://raw.githubusercontent.com/%s/main/books/%s" % (MIRROR_REPO, enc),
+    ]
+
+
+def file_urls(fn):
+    """清单内相对 books/ 的文件名 → 多镜像候选地址（中文文件名需转义）。"""
+    enc = urllib.parse.quote(fn)
+    return [
+        "https://cdn.jsdelivr.net/gh/%s@main/books/%s" % (MIRROR_REPO, enc),
+        "https://fastly.jsdelivr.net/gh/%s@main/books/%s" % (MIRROR_REPO, enc),
+        "https://raw.githubusercontent.com/%s/main/books/%s" % (MIRROR_REPO, enc),
+    ]
+
+
+def fetch_manifest(proxy="", retries=3):
+    """下载并解析 savers_books.list → (整体更新时间, {文件名: 文件更新时间})。"""
+    text, _src = fetch_text(manifest_urls(), proxy, retries)
+    updated, files = 0.0, {}
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if ln.startswith("# updated:"):
+            try:
+                updated = float(ln.split(":", 1)[1].strip())
+            except (ValueError, IndexError):
+                pass
+        elif ln and not ln.startswith("#") and "|" in ln:
+            fn, ts = ln.split("|", 1)
+            try:
+                files[fn.strip()] = float(ts.strip())
+            except ValueError:
+                pass
+    if not files:
+        raise RuntimeError("savers_books.list 内容无效")
+    return (updated or time.time()), files
 
 
 # ---------------------------------------------------------------- 缓存与刷新
 
-def _try_mirror(cfg, force=False):
-    """优先从本仓库 books/ 镜像拉取整包 JSON（一次请求代替全书逐文件抓取）。
+def refresh(cfg, force=False):
+    """按 savers_books.list 清单增量更新全部书缓存（人生指南 + 法律）。
 
-    镜像里的 updated/gitflow_updated 是 gitflow 每日定时任务的更新时间：
-    本地缓存不比镜像旧 → 无需更新，跳过；镜像更新 → 直接作为本地缓存。
-    失败返回 False（回退到原抓取链路）。"""
+    清单由 gitflow 每日定时任务生成并提交到本仓库。流程：下载清单 → 与本地
+    记录的各文件更新时间对比 → 只下载有更新的文件 → 分别写人生指南缓存
+    （entries.json）与法律缓存（laws.json）。缓存 updated = 清单整体更新时间
+    （配置界面显示的「数据更新时间」即此值）。清单不可达 → 返回 False。
+    """
+    return _try_mirror(cfg, force=force)
+
+
+def _read_json(path):
     try:
-        text, _src = fetch_text(mirror_urls(), cfg.get("proxy", ""), cfg.get("retries", 3))
-        data = json.loads(text)
-        secs = data.get("sections")
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _write_json(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _sync_book(cfg, mts, files, force=False):
+    """人生指南：better-life.json 整包，文件时间不比清单旧 → 跳过。"""
+    ts = files.get(BOOK_FILE)
+    if not ts:
+        return False
+    old_files = (_read_json(config.CACHE_PATH).get("files") or {})
+    if not force and old_files.get(BOOK_FILE, 0) >= ts:
+        return True
+    try:
+        text, _src = fetch_text(file_urls(BOOK_FILE), cfg.get("proxy", ""),
+                                cfg.get("retries", 3))
+        secs = json.loads(text).get("sections")
         if not secs:
             return False
-        remote_ts = float(data.get("updated") or 0) or time.time()
-        if not force:
-            try:
-                local = json.loads(config.CACHE_PATH.read_text(encoding="utf-8"))
-                if float(local.get("updated") or 0) >= remote_ts:
-                    return True  # 本地已是最新（gitflow 时间判断），无需更新
-            except Exception:
-                pass
-        cache = {"updated": remote_ts,
-                 "gitflow_updated": float(data.get("gitflow_updated") or remote_ts),
-                 "source": "repo-mirror", "sections": secs}
-        tmp = config.CACHE_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(config.CACHE_PATH)
-        cfg["last_data_check"] = time.time()
-        config.save(cfg)
+        _write_json(config.CACHE_PATH,
+                    {"updated": mts, "gitflow_updated": mts,
+                     "source": "repo-mirror", "sections": secs,
+                     "files": {BOOK_FILE: ts}})
         return True
     except Exception:
         return False
 
 
-def mirror_urls():
-    enc = "books/better-life.json"
-    return [
-        "https://cdn.jsdelivr.net/gh/%s@main/%s" % (MIRROR_REPO, enc),
-        "https://fastly.jsdelivr.net/gh/%s@main/%s" % (MIRROR_REPO, enc),
-        "https://raw.githubusercontent.com/%s/main/%s" % (MIRROR_REPO, enc),
-    ]
+def _sync_laws(cfg, mts, files, force=False):
+    """法律：law/ 目录下每部法律一个 JSON，逐文件对比清单时间增量下载。
+
+    单个文件下载失败时保留该法律的旧节数据；全部失败且无旧数据 → False。
+    """
+    law_files = {fn: ts for fn, ts in files.items() if fn.startswith(LAW_DIR)}
+    if not law_files:
+        return False
+    proxy, retries = cfg.get("proxy", ""), cfg.get("retries", 3)
+    old = _read_json(config.LAWS_CACHE_PATH)
+    old_secs = old.get("sections") or []
+    old_files = old.get("files") or {}
+    todo = sorted(fn for fn, ts in law_files.items()
+                  if force or old_files.get(fn, 0) < ts)
+    gone = sorted(fn for fn in old_files
+                  if fn.startswith(LAW_DIR) and fn not in law_files)
+    if not todo and not gone:  # 本地已是最新（按清单时间对比）
+        if old and float(old.get("updated") or 0) != mts:
+            old.update(updated=mts, gitflow_updated=mts, files=law_files)
+            _write_json(config.LAWS_CACHE_PATH, old)
+        return True
+    secs = [s for s in old_secs
+            if s.get("file") not in todo and s.get("file") not in gone]
+    failed = 0
+    for fn in todo:
+        old_group = [s for s in old_secs if s.get("file") == fn]
+        try:
+            text, _src = fetch_text(file_urls(fn), proxy, retries, timeout=20)
+            got = json.loads(text).get("sections") or []
+            if not got:
+                raise RuntimeError("空文件")
+            secs.extend(dict(s, file=fn) for s in got)
+        except Exception:
+            failed += 1
+            secs.extend(old_group)  # 下载失败但本地有旧版 → 保留旧版
+    if failed and not any(s.get("file") in todo for s in secs):
+        return False  # 全部下载失败且无旧数据可回退
+    secs.sort(key=lambda s: s.get("no", 0))
+    _write_json(config.LAWS_CACHE_PATH,
+                {"updated": mts, "gitflow_updated": mts, "source": "repo-mirror",
+                 "repo": LAW_REPO, "laws": len(law_files),
+                 "sections": secs, "files": law_files})
+    return True
 
 
-def refresh(cfg, force=False):
-    """从本仓库 books/better-life.json 镜像下载人生指南并写 entries.json。
-
-    镜像由 gitflow 每日定时任务从上游更新后提交（上游地址在 scripts/update_books.py）。
-    本地缓存不比镜像旧 → 跳过；镜像不可用 → 返回 False（保留旧缓存）。"""
-    return _try_mirror(cfg, force=force)
+def _try_mirror(cfg, force=False):
+    """清单驱动的统一增量更新；清单不可达 → False，否则尽力同步两类书。"""
+    try:
+        proxy, retries = cfg.get("proxy", ""), cfg.get("retries", 3)
+        mts, files = fetch_manifest(proxy, retries)
+    except Exception:
+        return False
+    book_ok = _sync_book(cfg, mts, files, force=force)
+    law_ok = _sync_laws(cfg, mts, files, force=force)
+    if book_ok or law_ok:
+        cfg["last_data_check"] = time.time()
+        config.save(cfg)
+    return book_ok or law_ok
 
 
 def refresh_if_stale(cfg, max_age_seconds=86400):
@@ -114,12 +223,7 @@ def refresh_if_stale(cfg, max_age_seconds=86400):
 
     def work():
         try:
-            refresh(cfg)
-        except Exception:
-            pass
-        try:
-            from core import laws
-            laws.refresh(cfg)
+            refresh(cfg)  # 清单驱动，人生指南 + 法律一次完成
         except Exception:
             pass
 
@@ -233,7 +337,6 @@ def main():
     laws_cache = None
     try:
         from core import laws
-        laws.refresh(cfg, force=True)
         laws_cache = laws.load_laws_cache()
     except Exception:
         pass

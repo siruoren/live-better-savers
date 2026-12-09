@@ -293,10 +293,6 @@ class SettingsWindow:
 
         def work():
             self._update_result = book.refresh(self.cfg)
-            try:
-                laws.refresh(self.cfg)
-            except Exception:
-                pass
             if self._update_result:
                 # 记录更新成功时间：设置界面显示用
                 self.cfg["data_updated_at"] = time.time()

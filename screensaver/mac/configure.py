@@ -374,11 +374,7 @@ class SheetController(NSObject):
     def _update_work(self, cfg_snapshot):
         ok = False
         try:
-            ok = book.refresh(cfg_snapshot)
-        except Exception:
-            pass
-        try:
-            laws.refresh(cfg_snapshot)
+            ok = book.refresh(cfg_snapshot)  # 清单驱动：人生指南 + 法律一次完成
         except Exception:
             pass
         if ok:

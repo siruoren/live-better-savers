@@ -21,7 +21,7 @@
 screensaver/
 ├── core/                  # 双平台共享核心（纯 Python，无 UI 依赖）
 │   ├── book.py            #   人生指南下载/解析/缓存（entries.json）
-│   ├── laws.py            #   法律数据下载/解析/缓存（laws.json）
+│   ├── laws.py            #   法律 markdown 解析/缓存读取（下载统一走 book.py）
 │   ├── bing.py            #   Bing 每日壁纸下载（按日期缓存）
 │   ├── render.py          #   视觉合成：模糊背景 + 压暗渐变（Pillow）
 │   ├── textfonts.py       #   跨平台字体定位
@@ -44,7 +44,7 @@ screensaver/
 .github/workflows/
 ├── build-screensaver.yml  # CI：双平台自动构建 + Artifact / 自动 Release
 └── update-books.yml       # gitflow：每天凌晨 1 点更新 books/ 数据 JSON
-books/                     # 数据镜像（better-life.json / laws.json，屏保优先从这里下载）
+books/                     # 数据镜像（better-life.json / law/*.json + savers_books.list 清单）
 scripts/
 └── update_books.py        # 手动/定时数据更新脚本（抓上游 → 写 books/）
 ```
@@ -139,19 +139,25 @@ Windows：`%APPDATA%\LiveBetter\config.json`）：
 
 ### 仓库内镜像 books/
 
-- `books/better-life.json` / `books/laws.json`：与屏保缓存相同的 JSON 结构
-  （`sections` + `updated`），另加 `gitflow_updated` 时间戳
+- `books/better-life.json`：高性价比人生指南（一本书 = 一个整包 JSON，
+  `sections` + `updated` + `gitflow_updated`）
+- `books/law/部名.json`：每部法律一个 JSON（按编/章分节，与设置界面条目一致）
+- `books/savers_books.list`：书本清单——头部 `# updated:` 为整体更新时间，
+  每行 `文件名|更新时间`
 - 每天北京时间凌晨 1 点，[update-books.yml](.github/workflows/update-books.yml)
   定时任务从上述上游仓库抓取最新数据并自动提交到 `books/`（也可手动触发）
 - 手动更新：`python scripts/update_books.py`
 
 ### 屏保端下载与更新判断
 
-- 屏保端**只从本仓库镜像下载**这两份 JSON（raw.githubusercontent.com /
-  jsdelivr 多源容灾）；上游仓库的地址仅在 `scripts/update_books.py` 中维护，
-  gitflow 任务用它抓取上游，屏保不直接访问上游
-- 镜像 JSON 中的 `updated` / `gitflow_updated` 用于判断本地缓存是否需要更新：
-  本地缓存时间 ≥ 镜像时间 → 跳过（不重复下载）；镜像更新 → 直接替换本地缓存
+- 屏保端**只从本仓库镜像下载**（raw.githubusercontent.com / jsdelivr 多源容灾）；
+  上游仓库的地址仅在 `scripts/update_books.py` 中维护，gitflow 任务用它抓取
+  上游，屏保不直接访问上游
+- 人生指南与法律的下载解析逻辑统一在 `core/book.py`：先下载
+  `savers_books.list` 清单，与本地缓存记录的各文件更新时间对比，
+  **有更新的文件才逐个下载**（单部法律更新不重下其他书）
+- 各缓存文件的 `updated` = 清单头部的整体更新时间，即配置界面显示的
+  「数据更新时间」
 
 ## 数据源与解析口径
 
