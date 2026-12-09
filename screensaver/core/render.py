@@ -93,10 +93,10 @@ def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer=
                  draw_text=True):
     """渲染一帧完整画面（背景 + 徽章 + 标题 + 描述 + 页脚）。PIL.Image (RGB)。
 
-    布局分区固定：标题块（徽章 + 标题）锚定在屏幕上三分线（0.333h）的底部，
-    字号缩小；描述区从三分线往下到 0.885h，字号按文字量自动缩小，
-    内容完整显示不截断。draw_text=False 只渲染背景（供切换动画的
-    文字淡入分层使用）。"""
+    布局与样式沿用原版：文字块从 0.28h 起（徽章 → 大标题 → 强调线 → 描述）。
+    描述内容过多时整体字号按比例缩小，保证在固定区域（0.28h~0.885h）内
+    完整显示不截断。draw_text=False 只渲染背景（供切换动画的文字淡入
+    分层使用）。"""
     w, h = size
     bg = compose_background(wallpaper_path, size,
                             cfg.get("blur_radius", 12), cfg.get("dim", 0.45)).convert("RGBA")
@@ -106,9 +106,8 @@ def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer=
     x0 = int(w * 0.085)
     max_text_w = int(w * 0.80)
     desc_max_w = int(w * 0.72)
-    top_third = int(h * 0.333)   # 上三分线：标题块底部锚定位置
-    y_top = int(h * 0.030)       # 顶部安全边距
-    desc_bottom = int(h * 0.885)  # 描述区底界（页脚时钟上方）
+    y0 = int(h * 0.28)
+    avail = int(h * 0.885) - y0  # 固定显示区域高度（页脚时钟上方收尾）
 
     grade = (entry.get("grade") or "?").upper()
     gcolor = GRADE_COLORS.get(grade, GRADE_COLORS["C"])
@@ -117,27 +116,33 @@ def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer=
     title_text = entry.get("title", "")
     desc = (entry.get("desc") or "").strip()  # 条文完整显示，不截断
 
-    # ---- 标题块（徽章 + 标题，字号缩小）底边锚定上三分线 ----
-    def tlayout(st):
-        title_font = textfonts.load(max(9, int(h * 0.040 * st)), "bold")
-        meta_font = textfonts.load(max(7, int(h * 0.018 * st)), "regular")
+    def layout(scale):
+        """按 scale 计算字号/换行与文字块总高，返回 (总高, 布局数据)。"""
+        fonts = (textfonts.load(max(9, int(h * 0.056 * scale)), "bold"),
+                 textfonts.load(max(8, int(h * 0.030 * scale)), "regular"),
+                 textfonts.load(max(7, int(h * 0.020 * scale)), "regular"))
+        title_font, desc_font, meta_font = fonts
         probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
-        chip_h = int(h * 0.026 * st)
-        block = chip_h + int(h * 0.024 * st)
+        chip_h = int(h * 0.032 * scale)
+        y = chip_h + int(h * 0.030 * scale)
         tlines = wrap_text(title_text, title_font, max_text_w, probe)
-        block += len(tlines) * int(h * 0.040 * st * 1.30)
-        return block, (title_font, meta_font, chip_h, tlines)
+        y += len(tlines) * int(h * 0.056 * scale * 1.30)
+        y += int(h * 0.012 * scale) + max(3, int(h * 0.004 * scale)) + int(h * 0.030 * scale)
+        dlines = wrap_text(desc, desc_font, desc_max_w, probe) if desc else []
+        y += len(dlines) * int(h * 0.030 * scale * 1.66)
+        return y, (fonts, chip_h, tlines, dlines)
 
-    st = 1.0
-    tblock, tdata = tlayout(st)
-    while tblock > top_third - y_top and st > 0.5:  # 超出上三分之一区 → 缩小
-        st *= 0.92
-        tblock, tdata = tlayout(st)
-    title_font, meta_font, chip_h, tlines = tdata
+    scale = 1.0
+    total, laid = layout(scale)
+    while total > avail and scale > 0.38:  # 超出固定区域 → 整体缩小字号重排
+        scale *= 0.92
+        total, laid = layout(scale)
+    (title_font, desc_font, meta_font), chip_h, tlines, dlines = laid
 
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
 
+    # 徽章行：节名 · 证据等级 · 性价比
     chips = []
     if sec:
         chips.append((sec, (235, 235, 245, 210), None))
@@ -145,49 +150,33 @@ def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer=
     if ratio in RATIO_COLORS:
         chips.append(("性价比 " + ratio, RATIO_COLORS[ratio] + (235,), RATIO_COLORS[ratio] + (52,)))
 
-    y = top_third - tblock  # 标题块从上往下排，底边落在三分线
     cx = x0
+    y = y0
     for label, fg, bgc in chips:
         tw = d.textlength(label, font=meta_font)
-        pad_x = int(h * 0.010 * st)
+        pad_x = int(h * 0.012 * scale)
         if bgc:
             d.rounded_rectangle([cx, y, cx + tw + pad_x * 2, y + chip_h],
                                 radius=chip_h // 2, fill=bgc)
-        d.text((cx + (pad_x if bgc else 0), y + (chip_h - int(h * 0.016 * st)) // 2),
+        d.text((cx + (pad_x if bgc else 0), y + (chip_h - int(h * 0.020 * scale)) // 2 - int(h * 0.004)),
                label, font=meta_font, fill=fg)
-        cx += tw + pad_x * 2 + int(w * 0.012 * st)
-    y += chip_h + int(h * 0.024 * st)
+        cx += tw + pad_x * 2 + int(w * 0.012 * scale)
+    y += chip_h + int(h * 0.030 * scale)
 
-    # 标题（缩小字号，按需换行）
-    tlh = int(h * 0.040 * st * 1.30)
+    # 加粗大标题（按需换行）
+    lh = int(h * 0.056 * scale * 1.30)
     for ln in tlines:
         d.text((x0, y), ln, font=title_font, fill=WHITE + (248,))
-        y += tlh
+        y += lh
 
-    # 标题下渐隐强调线（紧贴三分线上方）
-    y += int(h * 0.010 * st)
-    d.rounded_rectangle([x0, y, x0 + int(w * 0.06), y + max(3, int(h * 0.004 * st))],
+    # 标题下渐隐强调线
+    y += int(h * 0.012 * scale)
+    d.rounded_rectangle([x0, y, x0 + int(w * 0.06), y + max(3, int(h * 0.004 * scale))],
                         radius=2, fill=gcolor + (215,))
+    y += max(3, int(h * 0.004 * scale)) + int(h * 0.030 * scale)
 
-    # ---- 描述区：三分线下方开始，字号按文字量自适应，完整显示 ----
-    desc_max_h = desc_bottom - (top_third + int(h * 0.030))
-
-    def dlayout(sd):
-        desc_font = textfonts.load(max(8, int(h * 0.030 * sd)), "regular")
-        probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
-        dlines = wrap_text(desc, desc_font, desc_max_w, probe) if desc else []
-        block = len(dlines) * int(h * 0.030 * sd * 1.66)
-        return block, (desc_font, dlines)
-
-    sd = 1.0
-    dblock, ddata = dlayout(sd)
-    while dblock > desc_max_h and sd > 0.38:  # 超出描述区 → 缩小字号重排
-        sd *= 0.92
-        dblock, ddata = dlayout(sd)
-    desc_font, dlines = ddata
-
-    y = top_third + int(h * 0.030)
-    dlh = int(h * 0.030 * sd * 1.66)
+    # 描述（完整显示，不截断）
+    dlh = int(h * 0.030 * scale * 1.66)
     for ln in dlines:
         d.text((x0, y), ln, font=desc_font, fill=(235, 235, 245, 205))
         y += dlh

@@ -262,31 +262,19 @@ class SlidesView(NSView):
         container.addSubview_(bg)
         self._saver_bg = bg
 
-        # 标题块（徽章+标题）：锚定上三分线底部；描述块：三分线下方自适应
-        title_w = w * 0.80
-        ttext = NSTextView.alloc().initWithFrame_(NSMakeRect(w * 0.085, h * 0.10, title_w, h * 0.23))
-        ttext.setEditable_(False)
-        ttext.setSelectable_(False)
-        ttext.setDrawsBackground_(False)
-        ttext.setTextContainerInset_(NSMakePoint(0, 0))
-        ttc = ttext.textContainer()
-        ttc.setContainerSize_((title_w, 1e6))
-        ttc.setWidthTracksTextView_(False)
-        container.addSubview_(ttext)
-        self._saver_title_text = ttext
-
-        desc_w = w * 0.72
-        dtext = NSTextView.alloc().initWithFrame_(NSMakeRect(w * 0.085, h * 0.10, desc_w, h * 0.50))
-        dtext.setEditable_(False)
-        dtext.setSelectable_(False)
-        dtext.setDrawsBackground_(False)
-        dtext.setTextContainerInset_(NSMakePoint(0, 0))
-        dtc = dtext.textContainer()
-        dtc.setContainerSize_((desc_w, 1e6))
-        dtc.setWidthTracksTextView_(False)
-        container.addSubview_(dtext)
-        self._saver_desc_text = dtext
-        self._saver_texts = [ttext, dtext]  # cover 切换时文字整体淡入
+        # 单文字视图（原版混排样式）：徽章 → 大标题 → 描述，从 0.28h 起
+        text_w = w * 0.72
+        text = NSTextView.alloc().initWithFrame_(NSMakeRect(w * 0.085, h * 0.10, text_w, h * 0.6))
+        text.setEditable_(False)
+        text.setSelectable_(False)
+        text.setDrawsBackground_(False)
+        text.setTextContainerInset_(NSMakePoint(0, 0))
+        tc = text.textContainer()
+        tc.setContainerSize_((text_w, 1e6))
+        tc.setWidthTracksTextView_(False)
+        container.addSubview_(text)
+        self._saver_text = text
+        self._saver_texts = [text]  # cover 切换时文字整体淡入
 
         small = max(11, int(h * 0.018))
         clock = NSTextField.labelWithString_(time.strftime("%H:%M"))
@@ -399,18 +387,22 @@ class SlidesView(NSView):
             rcolor = RATIO_COLORS.get(entry.get("ratio"), (168, 172, 180))
             sec = entry.get("section_title") or ""
             desc = (entry.get("desc") or "").strip()  # 条文完整显示，不截断
-            top_third = h * 0.333  # 上三分线：标题块底部锚定位置
 
-            # ---- 标题块（徽章+标题，缩小字号）底边锚定上三分线 ----
-            ttext = self._saver_title_text
-            tlm = ttext.layoutManager()
-            title_max_h = top_third - h * 0.030  # 顶部留白 0.03h
-            st = 1.0
+            text = self._saver_text
+            lm = text.layoutManager()
+            # 原版样式：文字块从 0.28h 起连续排版；描述过多时整体字号缩小，
+            # 保证块高不超过固定区域（0.28h → 0.885h，页脚上方）。
+            top = h * 0.28
+            max_block = h * 0.58
+            scale = 1.0
             while True:
-                title_size = int(h * 0.040 * st)
-                meta_size = int(h * 0.018 * st)
+                title_size = int(h * 0.056 * scale)
+                desc_size = int(h * 0.030 * scale)
+                meta_size = int(h * 0.020 * scale)
                 title_font = _font(FONT_BOLD_CANDIDATES, title_size, fallback_bold=True)
+                desc_font = _font(FONT_REG_CANDIDATES, desc_size)
                 meta_font = _font(FONT_REG_CANDIDATES, meta_size)
+
                 parts = []
                 if sec:
                     parts.append((sec + "   ", {"font": meta_font, "color": (235, 235, 245, 190)}))
@@ -423,41 +415,22 @@ class SlidesView(NSView):
                 parts.append((entry.get("title", ""),
                               {"font": title_font, "color": (255, 255, 255, 248),
                                "shadow": True, "spacing": title_size * 0.30}))
-                ttext.textStorage().setAttributedString_(_attr_string(parts))
-                tlm.ensureLayoutForTextContainer_(ttext.textContainer())
-                tused = tlm.usedRectForTextContainer_(ttext.textContainer())
-                if tused.size.height <= title_max_h or st <= 0.5:
-                    break
-                st *= 0.92
-            # 块底边锚定上三分线：AppKit 原点在左下，frame y = h - top_third，
-            # 文字从 frame 顶部向下排 → 底边落在三分线上
-            ttext.setFrame_(NSMakeRect(w * 0.085, h - top_third,
-                                       ttext.textContainer().containerSize().width,
-                                       tused.size.height + 8))
-
-            # ---- 描述块：三分线下方，字号按文字量自适应，完整显示 ----
-            dtext = self._saver_desc_text
-            dlm = dtext.layoutManager()
-            desc_top = top_third + h * 0.030
-            desc_max_h = h * 0.885 - desc_top
-            sd = 1.0
-            while True:
-                desc_size = int(h * 0.030 * sd)
-                desc_font = _font(FONT_REG_CANDIDATES, desc_size)
-                dparts = []
+                parts.append(("\n\n", {"font": title_font, "color": (255, 255, 255, 0)}))
                 if desc:
-                    dparts.append((desc, {"font": desc_font, "color": (235, 235, 245, 205),
-                                          "spacing": desc_size * 0.66}))
-                dtext.textStorage().setAttributedString_(_attr_string(dparts))
-                dlm.ensureLayoutForTextContainer_(dtext.textContainer())
-                dused = dlm.usedRectForTextContainer_(dtext.textContainer())
-                if dused.size.height <= desc_max_h or sd <= 0.38:
-                    break
-                sd *= 0.92
-            dtext.setFrame_(NSMakeRect(w * 0.085, h - desc_top - dused.size.height,
-                                       dtext.textContainer().containerSize().width,
-                                       dused.size.height + 8))
+                    parts.append((desc,
+                                  {"font": desc_font, "color": (235, 235, 245, 205),
+                                   "spacing": desc_size * 0.66}))
 
+                text.textStorage().setAttributedString_(_attr_string(parts))
+                lm.ensureLayoutForTextContainer_(text.textContainer())
+                used = lm.usedRectForTextContainer_(text.textContainer())
+                if used.size.height <= max_block or scale <= 0.38:
+                    break
+                scale *= 0.92
+
+            text.setFrame_(NSMakeRect(w * 0.085, h - top - used.size.height,
+                                      text.textContainer().containerSize().width,
+                                      used.size.height + 8))
             self._saver_shown_since = time.time()
             self._saver_clock_minute = time.strftime("%H:%M")
             self._saver_clock.setStringValue_(self._saver_clock_minute)

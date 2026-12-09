@@ -422,13 +422,13 @@ static NSString *LBLawGroupOf(NSString *title) {
     // 小尺寸下只渲染居中标题 + 描述（字号随高度自适应），其余字段不创建
     BOOL tiny = (h < 150 || w < 240);
 
-    // 标题块（徽章+标题，缩小字号）底边锚定上三分线；描述在三分线下方自适应
-    NSTextField *meta = tiny ? nil : [self LBLabelWithSize:MAX(10, h * 0.018)
+    // 原版布局：meta/title/desc 连续排版；desc 保留 fitDescFont 自适应
+    NSTextField *meta = tiny ? nil : [self LBLabelWithSize:MAX(10, h * 0.020)
                                                      color:[NSColor colorWithWhite:1.0 alpha:0.72]];
     if (!tiny) {
-        [meta setFrame:NSMakeRect(w * 0.085, h * 0.667, w * 0.80, h * 0.030)];
+        [meta setFrame:NSMakeRect(w * 0.085, h * 0.62, w * 0.80, h * 0.045)];
     }
-    NSTextField *title = [self LBLabelWithSize:MAX(tiny ? 9 : 14, h * (tiny ? 0.16 : 0.042))
+    NSTextField *title = [self LBLabelWithSize:MAX(tiny ? 9 : 14, h * (tiny ? 0.16 : 0.060))
                                          color:[NSColor colorWithWhite:1.0 alpha:0.97]];
     title.font = [NSFont fontWithName:@"PingFangSC-Semibold" size:title.font.pointSize]
                  ?: [NSFont fontWithName:@"PingFangSC-Medium" size:title.font.pointSize]
@@ -439,7 +439,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         [title setFrame:NSMakeRect(w * 0.06, (h - th) / 2 + th * 0.12, w * 0.88, th)];
         title.alignment = NSTextAlignmentCenter;
     } else {
-        [title setFrame:NSMakeRect(w * 0.085, h * 0.467, w * 0.80, h * 0.20)];
+        [title setFrame:NSMakeRect(w * 0.085, h * 0.40, w * 0.80, h * 0.20)];
     }
     NSTextField *desc = [self LBLabelWithSize:MAX(tiny ? 7 : 10, h * (tiny ? 0.085 : 0.030))
                                         color:[NSColor colorWithWhite:1.0 alpha:0.80]];
@@ -448,7 +448,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         desc.alignment = NSTextAlignmentCenter;
         desc.lineBreakMode = NSLineBreakByTruncatingTail;
     } else {
-        [desc setFrame:NSMakeRect(w * 0.085, h * 0.115, w * 0.72, h * 0.522)];
+        [desc setFrame:NSMakeRect(w * 0.085, h * 0.16, w * 0.80, h * 0.24)];
     }
     NSTextField *clock = tiny ? nil : [self LBLabelWithSize:MAX(9, h * 0.020)
                                                       color:[NSColor colorWithWhite:1.0 alpha:0.55]];
