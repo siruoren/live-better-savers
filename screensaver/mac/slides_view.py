@@ -432,7 +432,7 @@ class SlidesView(NSView):
                 if tused.size.height <= title_max_h or st <= 0.5:
                     break
                 st *= 0.92
-            ttext.setFrame_(NSMakeRect(w * 0.085, top_third - tused.size.height,
+            ttext.setFrame_(NSMakeRect(w * 0.085, h - top_third - tused.size.height,
                                        ttext.textContainer().containerSize().width,
                                        tused.size.height + 8))
 
