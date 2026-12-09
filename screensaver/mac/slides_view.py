@@ -403,6 +403,17 @@ class SlidesView(NSView):
                 desc_font = _font(FONT_REG_CANDIDATES, desc_size)
                 meta_font = _font(FONT_REG_CANDIDATES, meta_size)
 
+                # 标题单行显示：超宽时单独缩小字号（下限 0.022h），不换行不截断
+                tmin = max(10, int(h * 0.022))
+                while title_size > tmin:
+                    tstr = _attr_string([(entry.get("title", ""),
+                                          {"font": title_font, "color": (255, 255, 255, 248),
+                                           "shadow": True, "spacing": title_size * 0.30})])
+                    if tstr.size().width <= w * 0.72:
+                        break
+                    title_size = max(tmin, int(title_size * 0.92))
+                    title_font = _font(FONT_BOLD_CANDIDATES, title_size, fallback_bold=True)
+
                 parts = []
                 if sec:
                     parts.append((sec + "   ", {"font": meta_font, "color": (235, 235, 245, 190)}))

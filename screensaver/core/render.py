@@ -118,26 +118,33 @@ def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer=
 
     def layout(scale):
         """按 scale 计算字号/换行与文字块总高，返回 (总高, 布局数据)。"""
-        fonts = (textfonts.load(max(9, int(h * 0.056 * scale)), "bold"),
-                 textfonts.load(max(8, int(h * 0.030 * scale)), "regular"),
-                 textfonts.load(max(7, int(h * 0.020 * scale)), "regular"))
-        title_font, desc_font, meta_font = fonts
         probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+        # 标题单行显示：超宽时单独缩小字号（下限 0.022h），不换行不截断
+        title_size = int(h * 0.056 * scale)
+        title_font = textfonts.load(max(9, title_size), "bold")
+        tmin = max(10, int(h * 0.022))
+        while title_size > tmin and probe.textlength(title_text, font=title_font) > max_text_w:
+            title_size = max(tmin, int(title_size * 0.92))
+            title_font = textfonts.load(max(9, title_size), "bold")
+        title_lh = int(title_size * 1.30)
+        desc_font = textfonts.load(max(8, int(h * 0.030 * scale)), "regular")
+        meta_font = textfonts.load(max(7, int(h * 0.020 * scale)), "regular")
+        fonts = (title_font, desc_font, meta_font)
         chip_h = int(h * 0.032 * scale)
         y = chip_h + int(h * 0.030 * scale)
-        tlines = wrap_text(title_text, title_font, max_text_w, probe)
-        y += len(tlines) * int(h * 0.056 * scale * 1.30)
+        tlines = [title_text]  # 单行（字号已自适应）
+        y += title_lh
         y += int(h * 0.012 * scale) + max(3, int(h * 0.004 * scale)) + int(h * 0.030 * scale)
         dlines = wrap_text(desc, desc_font, desc_max_w, probe) if desc else []
         y += len(dlines) * int(h * 0.030 * scale * 1.66)
-        return y, (fonts, chip_h, tlines, dlines)
+        return y, (fonts, chip_h, tlines, dlines, title_lh)
 
     scale = 1.0
     total, laid = layout(scale)
     while total > avail and scale > 0.38:  # 超出固定区域 → 整体缩小字号重排
         scale *= 0.92
         total, laid = layout(scale)
-    (title_font, desc_font, meta_font), chip_h, tlines, dlines = laid
+    (title_font, desc_font, meta_font), chip_h, tlines, dlines, title_lh = laid
 
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
@@ -163,11 +170,10 @@ def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer=
         cx += tw + pad_x * 2 + int(w * 0.012 * scale)
     y += chip_h + int(h * 0.030 * scale)
 
-    # 加粗大标题（按需换行）
-    lh = int(h * 0.056 * scale * 1.30)
+    # 加粗大标题（单行，字号已自适应）
     for ln in tlines:
         d.text((x0, y), ln, font=title_font, fill=WHITE + (248,))
-        y += lh
+        y += title_lh
 
     # 标题下渐隐强调线
     y += int(h * 0.012 * scale)
