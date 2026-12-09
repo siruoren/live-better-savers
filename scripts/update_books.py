@@ -4,16 +4,18 @@
 上游地址只在本脚本维护；屏保端（core/book.py、core/laws.py）只从本仓库
 books/ 镜像下载，不直接访问上游。
 
-输出（与屏保缓存相同的 JSON 结构，另加 gitflow_updated 时间戳）：
-  books/better-life.json  人生指南（上游：eternity4719/HowToLiveBetter）
-  books/laws.json         法律（上游：risshun/Chinese_Laws）
+输出结构（一本书一个 JSON + 清单文件 savers_books.list）：
+  books/better-life.json  高性价比人生指南整包（上游：eternity4719/HowToLiveBetter）
+  books/law/部名.json     每部法律一个文件（上游：risshun/Chinese_Laws）
+  books/savers_books.list  清单：文件名|更新时间，头部 # updated: 为整体更新时间
 
-屏保运行时优先从本仓库镜像下载这两份 JSON，并用其中的 updated/
-gitflow_updated 时间判断本地缓存是否需要更新。
+屏保运行时先下载 savers_books.list 对比本地缓存时间，有更新的文件才逐个下载；
+配置项显示的「数据更新时间」即清单内的更新时间。
 用法：python scripts/update_books.py（CI 定时任务与本地手动均可用）
 """
 import json
 import re
+import shutil
 import sys
 import time
 import traceback
@@ -364,20 +366,28 @@ def fetch_laws_upstream(cfg):
 
 # ---------------------------------------------------------------- 主流程
 
+def _safe_name(title):
+    """节标题 → 安全文件名片段（去空白与非法字符，限长）。"""
+    return re.sub(r"[\s/\\:*?\"<>|]+", "", title or "")[:24] or "untitled"
+
+
 def main():
     books_dir = ROOT / "books"
     books_dir.mkdir(exist_ok=True)
     now = int(time.time())
     ok = True
     cfg = config.load()
+    manifest = {}  # 相对 books/ 的文件名 → 更新时间
 
     result = fetch_book_upstream(cfg)
     if result:
+        # 高性价比人生指南 = 一本书 = 一个整包 JSON
         cache = {"updated": now, "source": "upstream",
                  "gitflow_updated": now, "sections": result}
         (books_dir / "better-life.json").write_text(
             json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
-        n = sum(len(s.get("entries", [])) for s in result)
+        manifest["better-life.json"] = now
+        n = sum(len(s.get("entries") or []) for s in result)
         print("better-life.json: %d sections / %d entries" % (len(result), n))
     else:
         ok = False
@@ -386,18 +396,44 @@ def main():
     lres = fetch_laws_upstream(cfg)
     if lres:
         all_sections, n_laws = lres
-        lcache = {"updated": now, "source": "upstream", "gitflow_updated": now,
-                  "repo": LAW_UPSTREAM, "laws": n_laws, "sections": all_sections}
-        (books_dir / "laws.json").write_text(
-            json.dumps(lcache, ensure_ascii=False, indent=1), encoding="utf-8")
-        ln = sum(len(s.get("entries", [])) for s in all_sections)
-        print("laws.json: %d sections / %d entries" % (len(all_sections), ln))
+        # 每部法律 = 一本书 = 一个 JSON（按部名分组，即设置界面的条目）
+        law_dir = books_dir / "law"
+        if law_dir.exists():
+            shutil.rmtree(law_dir)
+        law_dir.mkdir()
+        old_laws = books_dir / "laws.json"
+        if old_laws.exists():
+            old_laws.unlink()
+        old_book_dir = books_dir / "book"  # 旧结构（每节一文件）残留清理
+        if old_book_dir.exists():
+            shutil.rmtree(old_book_dir)
+        groups = {}
+        for sec in all_sections:
+            groups.setdefault(book.law_group_of(sec.get("title", "")), []).append(sec)
+        for gname, secs in groups.items():
+            secs.sort(key=lambda s: s.get("no", 0))
+            fn = "law/%s.json" % _safe_name(gname)
+            data = {"law": gname, "updated": now, "laws": len(secs),
+                    "sections": secs}
+            (books_dir / fn).write_text(
+                json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            manifest[fn] = now
+        print("law/: %d 部法律 / %d 节" % (len(groups), len(all_sections)))
     else:
         ok = False
         print("laws refresh FAILED")
 
-    if not ok:
-        print("update_books: FAILED (books/ untouched)")
+    if ok:
+        # savers_books.list：头部 # updated: 为整体更新时间；每行 文件名|更新时间
+        lines = ["# LiveBetter books manifest",
+                 "# updated: %d" % now]
+        for fn, ts in sorted(manifest.items()):
+            lines.append("%s|%d" % (fn, ts))
+        (books_dir / "savers_books.list").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8")
+        print("savers_books.list: %d 个文件" % len(manifest))
+    else:
+        print("update_books: FAILED (books/ 保留上一轮清单)")
     sys.exit(0 if ok else 1)
 
 
