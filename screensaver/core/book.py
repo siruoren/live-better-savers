@@ -3,8 +3,8 @@
 
 清单由 gitflow 每日定时任务（scripts/update_books.py，上游地址在该脚本内维护）
 生成，头部记录整体更新时间。人生指南与法律的下载解析逻辑一致，统一在本模块：
-  better-life.json → 人生指南整包（写 entries.json）
-  law/部名.json    → 每部法律一个文件（合并写 laws.json）
+  book/better-life.json → 人生指南整包（写 entries.json）
+  law/部名.json         → 每部法律一个文件（合并写 laws.json）
 屏保端先下载清单对比时间，有更新的文件才逐个下载；core/laws.py 只负责
 法律 markdown 解析与缓存读取。
 """
@@ -57,11 +57,11 @@ def fetch_text(urls, proxy="", retries=3, timeout=20, headers=None):
 # ---------------------------------------------------------------- 镜像地址
 
 # 本仓库 books/ 目录的镜像（gitflow 每日定时从上游更新后提交）：
-#   savers_books.list    清单（# updated: 整体时间；每行 文件名|更新时间）
-#   better-life.json     高性价比人生指南整包（一本书）
-#   law/部名.json        每部法律一个文件（一本书）
+#   savers_books.list        清单（# updated: 整体时间；每行 文件名|更新时间）
+#   book/better-life.json    高性价比人生指南整包（一本书）
+#   law/部名.json            每部法律一个文件（一本书）
 MIRROR_REPO = "siruoren/live-better-savers"
-BOOK_FILE = "better-life.json"
+BOOK_FILE = "book/better-life.json"
 LAW_DIR = "law/"
 LAW_REPO = "risshun/Chinese_Laws"  # 法律上游仓库（仅作缓存信息记录）
 

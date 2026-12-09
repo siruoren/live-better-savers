@@ -44,7 +44,7 @@ screensaver/
 .github/workflows/
 ├── build-screensaver.yml  # CI：双平台自动构建 + Artifact / 自动 Release
 └── update-books.yml       # gitflow：每天凌晨 1 点更新 books/ 数据 JSON
-books/                     # 数据镜像（better-life.json / law/*.json + savers_books.list 清单）
+books/                     # 数据镜像（book/better-life.json / law/*.json + savers_books.list 清单）
 scripts/
 └── update_books.py        # 手动/定时数据更新脚本（抓上游 → 写 books/）
 ```
@@ -139,7 +139,7 @@ Windows：`%APPDATA%\LiveBetter\config.json`）：
 
 ### 仓库内镜像 books/
 
-- `books/better-life.json`：高性价比人生指南（一本书 = 一个整包 JSON，
+- `books/book/better-life.json`：高性价比人生指南（一本书 = 一个整包 JSON，
   `sections` + `updated` + `gitflow_updated`）
 - `books/law/部名.json`：每部法律一个 JSON（按编/章分节，与设置界面条目一致）
 - `books/savers_books.list`：书本清单——头部 `# updated:` 为整体更新时间，

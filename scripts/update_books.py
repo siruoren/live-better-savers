@@ -5,9 +5,9 @@
 books/ 镜像下载，不直接访问上游。
 
 输出结构（一本书一个 JSON + 清单文件 savers_books.list）：
-  books/better-life.json  高性价比人生指南整包（上游：eternity4719/HowToLiveBetter）
-  books/law/部名.json     每部法律一个文件（上游：risshun/Chinese_Laws）
-  books/savers_books.list  清单：文件名|更新时间，头部 # updated: 为整体更新时间
+  books/book/better-life.json  高性价比人生指南整包（上游：eternity4719/HowToLiveBetter）
+  books/law/部名.json          每部法律一个文件（上游：risshun/Chinese_Laws）
+  books/savers_books.list      清单：文件名|更新时间，头部 # updated: 为整体更新时间
 
 屏保运行时先下载 savers_books.list 对比本地缓存时间，有更新的文件才逐个下载；
 配置项显示的「数据更新时间」即清单内的更新时间。
@@ -381,14 +381,16 @@ def main():
 
     result = fetch_book_upstream(cfg)
     if result:
-        # 高性价比人生指南 = 一本书 = 一个整包 JSON
+        # 高性价比人生指南 = 一本书 = 一个整包 JSON（放在 book/ 子目录）
+        book_dir = books_dir / "book"
+        book_dir.mkdir(exist_ok=True)
         cache = {"updated": now, "source": "upstream",
                  "gitflow_updated": now, "sections": result}
-        (books_dir / "better-life.json").write_text(
+        (book_dir / "better-life.json").write_text(
             json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
-        manifest["better-life.json"] = now
+        manifest["book/better-life.json"] = now
         n = sum(len(s.get("entries") or []) for s in result)
-        print("better-life.json: %d sections / %d entries" % (len(result), n))
+        print("book/better-life.json: %d sections / %d entries" % (len(result), n))
     else:
         ok = False
         print("better-life refresh FAILED")
@@ -404,9 +406,9 @@ def main():
         old_laws = books_dir / "laws.json"
         if old_laws.exists():
             old_laws.unlink()
-        old_book_dir = books_dir / "book"  # 旧结构（每节一文件）残留清理
-        if old_book_dir.exists():
-            shutil.rmtree(old_book_dir)
+        old_root = books_dir / "better-life.json"  # 旧位置（books/ 根目录）清理
+        if old_root.exists():
+            old_root.unlink()
         groups = {}
         for sec in all_sections:
             groups.setdefault(book.law_group_of(sec.get("title", "")), []).append(sec)
