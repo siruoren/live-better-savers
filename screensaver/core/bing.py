@@ -66,12 +66,23 @@ def get_wallpaper(cfg, force=False):
 
     if meta:
         try:
-            req = urllib.request.Request(meta["url"], headers={"User-Agent": "LiveBetter-Saver/1.0"})
-            data = urllib.request.build_opener(
+            opener = urllib.request.build_opener(
                 urllib.request.ProxyHandler(
-                    {"http": cfg["proxy"], "https": cfg["proxy"]} if cfg.get("proxy") else None)
-            ).open(req, timeout=30).read()
-            if data[:10].startswith(b"\x89PNG") or data[:3] == b"\xff\xd8\xff":
+                    {"http": cfg["proxy"], "https": cfg["proxy"]} if cfg.get("proxy") else None))
+            # 优先 Bing 原生 UHD 原图（3840×2160）：id 参数内 _1920x1080.jpg → _UHD.jpg，
+            # 失败回退 API 默认的 1920×1080 版
+            uhd_url = re.sub(r"(id=[^&]*?)_\d+x\d+\.jpg", r"\1_UHD.jpg", meta["url"])
+            data = None
+            for u in (uhd_url, meta["url"]):
+                try:
+                    req = urllib.request.Request(u, headers={"User-Agent": "LiveBetter-Saver/1.0"})
+                    got = opener.open(req, timeout=30).read()
+                    if got[:3] == b"\xff\xd8\xff" or got[:10].startswith(b"\x89PNG"):
+                        data = got
+                        break
+                except Exception:
+                    pass
+            if data:
                 path = config.app_dir() / ("wallpaper_%s.jpg" % meta["date"])
                 path.write_bytes(data)
                 cfg["last_wallpaper_date"] = meta["date"]
