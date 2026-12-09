@@ -41,7 +41,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add books/
+          # books/** 在 .gitignore 中（本地改动不污染 git status），CI 强制添加全部数据文件
+          git add -A -f books/
           if git diff --cached --quiet; then
             echo "books 已是最新，无变更"
           else

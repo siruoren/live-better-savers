@@ -15,7 +15,6 @@ books/ 镜像下载，不直接访问上游。
 """
 import json
 import re
-import shutil
 import sys
 import time
 import traceback
@@ -371,10 +370,54 @@ def _safe_name(title):
     return re.sub(r"[\s/\\:*?\"<>|]+", "", title or "")[:24] or "untitled"
 
 
+def _prev_manifest_ts(books_dir):
+    """上一轮 savers_books.list 的 {文件名: 更新时间}，供内容未变时沿用。"""
+    ts = {}
+    try:
+        text = (books_dir / "savers_books.list").read_text(encoding="utf-8")
+    except Exception:
+        return ts
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if ln and not ln.startswith("#") and "|" in ln:
+            fn, t = ln.split("|", 1)
+            try:
+                ts[fn.strip()] = float(t.strip())
+            except ValueError:
+                pass
+    return ts
+
+
+def _secs_hash(secs):
+    """sections 的内容指纹：与缓存内部 updated 等元数据无关，只看条目内容。"""
+    import hashlib
+    body = json.dumps(secs or [], ensure_ascii=False, sort_keys=True)
+    return hashlib.md5(body.encode("utf-8")).hexdigest()
+
+
+def _emit_file(books_dir, fn, payload_sections, wrap, now, prev_ts):
+    """按文件名逻辑生成/保留一本书 JSON。
+
+    内容未变（sections 指纹一致）→ 保留旧文件与旧时间戳，客户端当轮即可跳过；
+    有变化 → 写入新文件（内部 updated 与清单时间戳均为 now）。
+    返回清单时间戳。
+    """
+    path = books_dir / fn
+    path.parent.mkdir(parents=True, exist_ok=True)
+    prev = book._read_json(path)
+    if prev and _secs_hash(prev.get("sections")) == _secs_hash(payload_sections):
+        return prev_ts.get(fn) or float(prev.get("updated") or 0) or now
+    wrap["updated"] = now
+    path.write_text(json.dumps(wrap, ensure_ascii=False, indent=1),
+                    encoding="utf-8")
+    return now
+
+
 def main():
     books_dir = ROOT / "books"
     books_dir.mkdir(exist_ok=True)
     now = int(time.time())
+    prev_ts = _prev_manifest_ts(books_dir)  # 上一轮清单时间戳（增量沿用）
     ok = True
     cfg = config.load()
     manifest = {}  # 相对 books/ 的文件名 → 更新时间
@@ -382,15 +425,14 @@ def main():
     result = fetch_book_upstream(cfg)
     if result:
         # 高性价比人生指南 = 一本书 = 一个整包 JSON（放在 book/ 子目录）
-        book_dir = books_dir / "book"
-        book_dir.mkdir(exist_ok=True)
-        cache = {"updated": now, "source": "upstream",
-                 "gitflow_updated": now, "sections": result}
-        (book_dir / "better-life.json").write_text(
-            json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
-        manifest["book/better-life.json"] = now
+        (books_dir / "book").mkdir(exist_ok=True)
+        ts = _emit_file(books_dir, "book/better-life.json", result,
+                        {"source": "upstream", "gitflow_updated": now,
+                         "sections": result}, now, prev_ts)
+        manifest["book/better-life.json"] = ts
         n = sum(len(s.get("entries") or []) for s in result)
-        print("book/better-life.json: %d sections / %d entries" % (len(result), n))
+        print("book/better-life.json: %d sections / %d entries%s"
+              % (len(result), n, "" if ts == now else " (unchanged)"))
     else:
         ok = False
         print("better-life refresh FAILED")
@@ -400,9 +442,7 @@ def main():
         all_sections, n_laws = lres
         # 每部法律 = 一本书 = 一个 JSON（按部名分组，即设置界面的条目）
         law_dir = books_dir / "law"
-        if law_dir.exists():
-            shutil.rmtree(law_dir)
-        law_dir.mkdir()
+        law_dir.mkdir(exist_ok=True)
         old_laws = books_dir / "laws.json"
         if old_laws.exists():
             old_laws.unlink()
@@ -412,25 +452,40 @@ def main():
         groups = {}
         for sec in all_sections:
             groups.setdefault(book.law_group_of(sec.get("title", "")), []).append(sec)
-        for gname, secs in groups.items():
+        used = set()
+        for gname, secs in sorted(groups.items()):
             secs.sort(key=lambda s: s.get("no", 0))
+            # 文件名冲突去重：截断撞名时追加序号，避免后一部覆盖前一部
             fn = "law/%s.json" % _safe_name(gname)
-            data = {"law": gname, "updated": now, "laws": len(secs),
-                    "sections": secs}
-            (books_dir / fn).write_text(
-                json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-            manifest[fn] = now
-        print("law/: %d 部法律 / %d 节" % (len(groups), len(all_sections)))
+            base = fn[:-5]
+            i = 2
+            while fn in used:
+                fn = "law/%s%d.json" % (base, i)
+                i += 1
+            used.add(fn)
+            ts = _emit_file(books_dir, fn, secs,
+                            {"law": gname, "laws": len(secs), "sections": secs},
+                            now, prev_ts)
+            manifest[fn] = ts
+        # 清理本轮不再存在的法律文件（旧版部名变更后残留）
+        for p in law_dir.glob("*.json"):
+            if ("law/%s" % p.name) not in manifest:
+                p.unlink()
+        changed = sum(1 for fn, ts in manifest.items()
+                      if fn.startswith("law/") and ts == now)
+        print("law/: %d 部法律 / %d 节（本轮变更 %d 个文件）"
+              % (len(groups), len(all_sections), changed))
     else:
         ok = False
         print("laws refresh FAILED")
 
     if ok:
-        # savers_books.list：头部 # updated: 为整体更新时间；每行 文件名|更新时间
+        # savers_books.list：头部 # updated: 为整体更新时间（= 最新内容变更时间）；
+        # 每行 文件名|更新时间，内容未变的文件沿用旧时间戳，客户端增量下载
         lines = ["# LiveBetter books manifest",
-                 "# updated: %d" % now]
+                 "# updated: %d" % (max(manifest.values()) if manifest else now)]
         for fn, ts in sorted(manifest.items()):
-            lines.append("%s|%d" % (fn, ts))
+            lines.append("%s|%d" % (fn, int(ts)))
         (books_dir / "savers_books.list").write_text(
             "\n".join(lines) + "\n", encoding="utf-8")
         print("savers_books.list: %d 个文件" % len(manifest))

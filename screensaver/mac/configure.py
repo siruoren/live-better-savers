@@ -22,7 +22,7 @@ import objc  # noqa: E402
 
 from core import book, config, laws
 
-DURATIONS = [10, 30, 60, 120, 300, 600, 1200, 1800, 3600]  # 秒
+DURATIONS = [10, 20, 30, 60, 120, 300, 600, 1200, 1800, 3600]  # 秒
 SHEET_W, SHEET_H = 480, 620
 ROW_H = 24
 
