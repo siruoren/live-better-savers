@@ -32,12 +32,7 @@ def ensure_entries(cfg, wait_seconds=25):
         return entries
 
     def download():
-        book.refresh(cfg)
-        try:
-            from core import laws
-            laws.refresh(cfg)
-        except Exception:
-            pass
+        book.refresh(cfg)  # 清单驱动：人生指南 + 法律一次完成
 
     t = threading.Thread(target=download, daemon=True)
     t.start()

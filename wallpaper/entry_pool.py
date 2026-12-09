@@ -29,12 +29,7 @@ def ensure_entries(cfg, wait_seconds=25):
 
     def download():
         try:
-            book.refresh(cfg)
-        except Exception:
-            pass
-        try:
-            from core import laws
-            laws.refresh(cfg)
+            book.refresh(cfg)  # 清单驱动：人生指南 + 法律一次完成
         except Exception:
             pass
 

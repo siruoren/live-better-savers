@@ -7,7 +7,8 @@
   - `# 法律名` 为标题；`# 第X编/章` 为大类（有编用编，否则用章；无章节整部法一类）
   - `**第N条**` 起始为条目，条文延续到下一个条目/标题
 节号规则：1000 + 法索引*100 + 章节索引（无章节 = 0），与人生指南的 1..31 不冲突。
-缓存 laws.json：{"updated", "source", "sections": [{"no", "title", "entries": [...]}]}
+缓存 laws.json：由 core/book.py 按清单（savers_books.list → law/部名.json）
+增量下载合并生成，本模块只负责 markdown 解析与缓存读取。
 """
 import json
 import re
@@ -16,58 +17,12 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from core import book, config  # noqa: E402  复用 fetch_text/镜像回退
+from core import book, config  # noqa: E402  下载统一走 book（清单增量）
 
 HEADING_RE = re.compile(r"^#{1,3}\s*第([一二三四五六七八九十百千零]+)(编|章)\s*(.*)$")
 ARTICLE_RE = re.compile(r"^\*\*(第[一二三四五六七八九十百千零]+条)\*\*(.*)$")
 LAW_TITLE_RE = re.compile(r"^#\s+(.+)$")
 MAX_DESC = 200
-
-# 本仓库 books/ 目录的整包镜像（gitflow 每日定时从上游更新后提交）
-MIRROR_REPO = "siruoren/live-better-savers"
-# 上游法律数据仓库（抓取逻辑在 scripts/update_books.py，屏保端不直接访问）
-UPSTREAM_REPO = "risshun/Chinese_Laws"
-
-
-def mirror_urls():
-    enc = "books/laws.json"
-    return [
-        "https://cdn.jsdelivr.net/gh/%s@main/%s" % (MIRROR_REPO, enc),
-        "https://fastly.jsdelivr.net/gh/%s@main/%s" % (MIRROR_REPO, enc),
-        "https://raw.githubusercontent.com/%s/main/%s" % (MIRROR_REPO, enc),
-    ]
-
-
-def _try_mirror(cfg, force=False):
-    """优先从本仓库 books/ 镜像拉取整包法律 JSON（gitflow 时间判断是否需要更新）。
-
-    镜像 updated/gitflow_updated = gitflow 每日定时任务时间：本地不比镜像旧 →
-    跳过；镜像更新 → 直接作为本地缓存。失败返回 False（回退原抓取链路）。"""
-    try:
-        text, _src = book.fetch_text(mirror_urls(), cfg.get("proxy", ""),
-                                     cfg.get("retries", 3), timeout=20)
-        data = json.loads(text)
-        secs = data.get("sections")
-        if not secs:
-            return False
-        remote_ts = float(data.get("updated") or 0) or time.time()
-        if not force:
-            try:
-                local = json.loads(config.LAWS_CACHE_PATH.read_text(encoding="utf-8"))
-                if float(local.get("updated") or 0) >= remote_ts:
-                    return True  # 本地已是最新，无需更新
-            except Exception:
-                pass
-        cache = {"updated": remote_ts,
-                 "gitflow_updated": float(data.get("gitflow_updated") or remote_ts),
-                 "source": "repo-mirror", "repo": data.get("repo", UPSTREAM_REPO),
-                 "laws": data.get("laws", 0), "sections": secs}
-        tmp = config.LAWS_CACHE_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(config.LAWS_CACHE_PATH)
-        return True
-    except Exception:
-        return False
 
 
 def _short_law(title: str) -> str:
@@ -156,14 +111,6 @@ def parse_law(text: str, law_index: int = 0):
     return law_title, sections
 
 
-def refresh(cfg, force=False):
-    """从本仓库 books/laws.json 镜像下载法律并写 laws.json。
-
-    镜像由 gitflow 每日定时任务从上游更新后提交（上游地址在 scripts/update_books.py）。
-    本地缓存不比镜像旧 → 跳过；镜像不可用 → 返回 False（保留旧缓存）。"""
-    return _try_mirror(cfg, force=force)
-
-
 def load_laws_cache():
     try:
         return json.loads(config.LAWS_CACHE_PATH.read_text(encoding="utf-8"))
@@ -188,7 +135,7 @@ def main():
     if args.proxy:
         cfg["proxy"] = args.proxy
     t0 = time.time()
-    ok = refresh(cfg, force=True)
+    ok = book.refresh(cfg, force=True)  # 清单驱动：法律随全书一次更新
     cache = load_laws_cache()
     if not ok or not cache:
         print("FAIL：法律数据源不可用，耗时 %.1fs" % (time.time() - t0))

@@ -51,12 +51,7 @@ class AppDelegate(NSObject):
             cfg = config.load()
             ok = False
             try:
-                ok = book.refresh(cfg, force=True)
-            except Exception:
-                pass
-            try:
-                from core import laws
-                laws.refresh(cfg, force=True)
+                ok = book.refresh(cfg, force=True)  # 含法律（清单统一驱动）
             except Exception:
                 pass
             try:

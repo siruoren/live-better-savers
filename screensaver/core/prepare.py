@@ -24,7 +24,7 @@ def main():
 
     cfg = config.load()
     try:
-        book.refresh(cfg, force=True)
+        book.refresh(cfg, force=True)  # 清单驱动：人生指南 + 法律一次完成
     except Exception as e:
         print("refresh skip:", e)
 
@@ -45,10 +45,6 @@ def main():
     else:
         print("no entries cache, skip entries.json")
 
-    try:
-        laws.refresh(cfg, force=True)
-    except Exception as e:
-        print("laws refresh skip:", e)
     lcache = laws.load_laws_cache()
     if lcache and lcache.get("sections"):
         lslim = {"updated": int(time.time()),  # 打包时间：首次安装显示的更新时间
