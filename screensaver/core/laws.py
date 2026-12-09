@@ -22,7 +22,6 @@ from core import book, config  # noqa: E402  下载统一走 book（清单增量
 HEADING_RE = re.compile(r"^#{1,3}\s*第([一二三四五六七八九十百千零]+)(编|章)\s*(.*)$")
 ARTICLE_RE = re.compile(r"^\*\*(第[一二三四五六七八九十百千零]+条)\*\*(.*)$")
 LAW_TITLE_RE = re.compile(r"^#\s+(.+)$")
-MAX_DESC = 200
 
 
 def _short_law(title: str) -> str:
@@ -101,9 +100,7 @@ def parse_law(text: str, law_index: int = 0):
     for no, title, items in groups:
         es = []
         for line_no, art_no, parts in items:
-            desc = _clean(" ".join(parts))
-            if len(desc) > MAX_DESC:
-                desc = desc[:MAX_DESC].rstrip() + "……"
+            desc = _clean(" ".join(parts))  # 条文完整保存，渲染端按文字量自适应字号
             if desc:
                 es.append({"title": "%s %s" % (short, art_no), "desc": desc})
         if es:

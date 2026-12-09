@@ -82,6 +82,14 @@ static BOOL LBWriteJSON(id obj, NSString *path) {
     return NO;
 }
 
+// 右下角页脚：当前年月日 + 周几（如「2026年12月9日 星期二」）
+static NSString *LBDateText(void) {
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = [[NSLocale alloc] initWithLocaleIdentifier:@"zh_CN"];
+    [fmt setDateFormat:@"yyyy年M月d日 EEEE"];
+    return [fmt stringFromDate:[NSDate date]];
+}
+
 // 最近缓存的壁纸：真实主目录 wallpaper_*.jpg 中日期最新的，否则包内种子。
 static NSImage *LBWallpaperImage(NSBundle *bundle) {
     NSString *dir = [LBRealHome() stringByAppendingPathComponent:
@@ -414,6 +422,7 @@ static NSString *LBLawGroupOf(NSString *title) {
     // 小尺寸下只渲染居中标题 + 描述（字号随高度自适应），其余字段不创建
     BOOL tiny = (h < 150 || w < 240);
 
+    // 原版布局：meta/title/desc 连续排版；desc 保留 fitDescFont 自适应
     NSTextField *meta = tiny ? nil : [self LBLabelWithSize:MAX(10, h * 0.020)
                                                      color:[NSColor colorWithWhite:1.0 alpha:0.72]];
     if (!tiny) {
@@ -451,7 +460,7 @@ static NSString *LBLawGroupOf(NSString *title) {
     if (!tiny) {
         credit.alignment = NSTextAlignmentRight;
         [credit setFrame:NSMakeRect(w * 0.085, h * 0.03, w * 0.80, h * 0.035)];
-        [credit setStringValue:@"高性价比人生指南 · 每日更新"];
+        [credit setStringValue:LBDateText()];
     }
 
     self.metaField = meta; self.titleField = title; self.descField = desc;
@@ -460,6 +469,27 @@ static NSString *LBLawGroupOf(NSString *title) {
     [self addSubview:clock]; [self addSubview:credit];
     self.viewsBuilt = YES;
     LBLog(@"preview views built");
+}
+
+// 描述文字自适应字号：从当前字号起逐步缩小，保证完整显示在 descField 固定区域内
+- (void)fitDescFont:(NSString *)desc {
+    NSTextField *descField = self.descField;
+    if (!descField || !desc.length) return;
+    CGFloat boxW = descField.frame.size.width;
+    CGFloat maxH = descField.frame.size.height;
+    NSFont *base = descField.font;
+    CGFloat s = base.pointSize;
+    while (s > 8) {
+        NSFont *f = [NSFont fontWithName:base.fontName size:s] ?: [NSFont systemFontOfSize:s];
+        CGRect r = [desc boundingRectWithSize:NSMakeSize(boxW, CGFLOAT_MAX)
+                                      options:NSStringDrawingUsesLineFragmentOrigin |
+                                              NSStringDrawingUsesFontLeading
+                                   attributes:@{NSFontAttributeName: f} context:nil];
+        if (r.size.height <= maxH) break;
+        s -= 0.5;
+    }
+    s = MAX(s, 8);
+    descField.font = [NSFont fontWithName:base.fontName size:s] ?: [NSFont systemFontOfSize:s];
 }
 
 - (void)showEntryAtIndex:(NSInteger)i {
@@ -481,12 +511,13 @@ static NSString *LBLawGroupOf(NSString *title) {
         [meta appendFormat:@"   性价比 %@", ratio];
     [self.metaField setStringValue:meta];
     [self.titleField setStringValue:e[@"title"] ?: @""];
-    NSString *desc = e[@"desc"] ?: @"";
-    if (desc.length > 400) desc = [desc substringToIndex:400];
+    NSString *desc = e[@"desc"] ?: @"";  // 条文完整显示，不截断
     [self.descField setStringValue:desc];
+    [self fitDescFont:desc];
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     [fmt setDateFormat:@"HH:mm"];
     [self.clockField setStringValue:[fmt stringFromDate:[NSDate date]]];
+    [self.creditField setStringValue:LBDateText()];
     self.shownSince = [NSDate date];
     [self setNeedsDisplay:YES];
 }
@@ -506,9 +537,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         [m appendFormat:@"   性价比 %@", ratio];
     *meta = m;
     *title = e[@"title"] ?: @"";
-    NSString *d = e[@"desc"] ?: @"";
-    if (d.length > 400) d = [d substringToIndex:400];
-    *desc = d;
+    *desc = e[@"desc"] ?: @"";  // 条文完整显示，不截断
 }
 
 // PPT 覆盖式切换：旧文字淡出 → 新文字从底部升起覆盖 + 淡入
@@ -535,7 +564,9 @@ static NSString *LBLawGroupOf(NSString *title) {
         [self.metaField setStringValue:meta];
         [self.titleField setStringValue:title];
         [self.descField setStringValue:desc];
+        [self fitDescFont:desc];
         [self.clockField setStringValue:clock];
+        [self.creditField setStringValue:LBDateText()];
         NSInteger k = 0;
         for (NSView *v in fields) {
             if (![v isKindOfClass:[NSTextField class]]) continue;
@@ -602,7 +633,9 @@ static NSString *LBLawGroupOf(NSString *title) {
         [self.metaField setStringValue:meta];
         [self.titleField setStringValue:title];
         [self.descField setStringValue:desc];
+        [self fitDescFont:desc];
         [self.clockField setStringValue:clock];
+        [self.creditField setStringValue:LBDateText()];
         [NSAnimationContext beginGrouping];
         [[NSAnimationContext currentContext] setDuration:0.50];
         for (NSView *v in fields)

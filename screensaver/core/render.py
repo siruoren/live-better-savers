@@ -87,96 +87,109 @@ def wrap_text(text, font, max_w, draw=None):
     return lines or [""]
 
 
-def _crop_lines(text, font, max_w, max_lines, draw):
-    lines = wrap_text(text, font, max_w, draw)
-    if len(lines) > max_lines:
-        kept = lines[:max_lines]
-        kept[-1] = kept[-1].rstrip("，。；、,; ") + "……"
-        return kept
-    return lines
-
-
 # ---------------------------------------------------------------- 整帧合成
 
 def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer="",
                  draw_text=True):
     """渲染一帧完整画面（背景 + 徽章 + 标题 + 描述 + 页脚）。PIL.Image (RGB)。
 
-    draw_text=False 只渲染背景（供切换动画的文字淡入分层使用）。"""
+    布局与样式沿用原版：文字块从 0.28h 起（徽章 → 大标题 → 强调线 → 描述）。
+    描述内容过多时整体字号按比例缩小，保证在固定区域（0.28h~0.885h）内
+    完整显示不截断。draw_text=False 只渲染背景（供切换动画的文字淡入
+    分层使用）。"""
     w, h = size
     bg = compose_background(wallpaper_path, size,
                             cfg.get("blur_radius", 12), cfg.get("dim", 0.45)).convert("RGBA")
     if not draw_text:
         return bg.convert("RGB")
 
-    layer = Image.new("RGBA", size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-
     x0 = int(w * 0.085)
     max_text_w = int(w * 0.80)
-    y = int(h * 0.28)
-
-    title_font = textfonts.load(int(h * 0.056), "bold")
-    desc_font = textfonts.load(int(h * 0.030), "regular")
-    meta_font = textfonts.load(int(h * 0.020), "regular")
-    small_font = textfonts.load(int(h * 0.018), "light")
+    desc_max_w = int(w * 0.72)
+    y0 = int(h * 0.28)
+    avail = int(h * 0.885) - y0  # 固定显示区域高度（页脚时钟上方收尾）
 
     grade = (entry.get("grade") or "?").upper()
     gcolor = GRADE_COLORS.get(grade, GRADE_COLORS["C"])
+    ratio = entry.get("ratio")
+    sec = entry.get("section_title", "")
+    title_text = entry.get("title", "")
+    desc = (entry.get("desc") or "").strip()  # 条文完整显示，不截断
+
+    def layout(scale):
+        """按 scale 计算字号/换行与文字块总高，返回 (总高, 布局数据)。"""
+        fonts = (textfonts.load(max(9, int(h * 0.056 * scale)), "bold"),
+                 textfonts.load(max(8, int(h * 0.030 * scale)), "regular"),
+                 textfonts.load(max(7, int(h * 0.020 * scale)), "regular"))
+        title_font, desc_font, meta_font = fonts
+        probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+        chip_h = int(h * 0.032 * scale)
+        y = chip_h + int(h * 0.030 * scale)
+        tlines = wrap_text(title_text, title_font, max_text_w, probe)
+        y += len(tlines) * int(h * 0.056 * scale * 1.30)
+        y += int(h * 0.012 * scale) + max(3, int(h * 0.004 * scale)) + int(h * 0.030 * scale)
+        dlines = wrap_text(desc, desc_font, desc_max_w, probe) if desc else []
+        y += len(dlines) * int(h * 0.030 * scale * 1.66)
+        return y, (fonts, chip_h, tlines, dlines)
+
+    scale = 1.0
+    total, laid = layout(scale)
+    while total > avail and scale > 0.38:  # 超出固定区域 → 整体缩小字号重排
+        scale *= 0.92
+        total, laid = layout(scale)
+    (title_font, desc_font, meta_font), chip_h, tlines, dlines = laid
+
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
 
     # 徽章行：节名 · 证据等级 · 性价比
     chips = []
-    sec = entry.get("section_title", "")
     if sec:
         chips.append((sec, (235, 235, 245, 210), None))
     chips.append(("%s 级" % grade, gcolor + (235,), gcolor + (52,)))
-    ratio = entry.get("ratio")
     if ratio in RATIO_COLORS:
         chips.append(("性价比 " + ratio, RATIO_COLORS[ratio] + (235,), RATIO_COLORS[ratio] + (52,)))
 
-    chip_h = int(h * 0.032)
     cx = x0
+    y = y0
     for label, fg, bgc in chips:
         tw = d.textlength(label, font=meta_font)
-        pad_x = int(h * 0.012)
+        pad_x = int(h * 0.012 * scale)
         if bgc:
             d.rounded_rectangle([cx, y, cx + tw + pad_x * 2, y + chip_h],
                                 radius=chip_h // 2, fill=bgc)
-        d.text((cx + (pad_x if bgc else 0), y + (chip_h - int(h * 0.020)) // 2 - int(h * 0.004)),
+        d.text((cx + (pad_x if bgc else 0), y + (chip_h - int(h * 0.020 * scale)) // 2 - int(h * 0.004)),
                label, font=meta_font, fill=fg)
-        cx += tw + pad_x * 2 + int(w * 0.012)
-    y += chip_h + int(h * 0.030)
+        cx += tw + pad_x * 2 + int(w * 0.012 * scale)
+    y += chip_h + int(h * 0.030 * scale)
 
-    # 加粗大标题
-    lines = _crop_lines(entry.get("title", ""), title_font, max_text_w, 3, d)
-    lh = int(h * 0.056 * 1.30)
-    for ln in lines:
+    # 加粗大标题（按需换行）
+    lh = int(h * 0.056 * scale * 1.30)
+    for ln in tlines:
         d.text((x0, y), ln, font=title_font, fill=WHITE + (248,))
         y += lh
 
     # 标题下渐隐强调线
-    y += int(h * 0.012)
-    d.rounded_rectangle([x0, y, x0 + int(w * 0.06), y + max(3, int(h * 0.004))],
+    y += int(h * 0.012 * scale)
+    d.rounded_rectangle([x0, y, x0 + int(w * 0.06), y + max(3, int(h * 0.004 * scale))],
                         radius=2, fill=gcolor + (215,))
-    y += max(3, int(h * 0.004)) + int(h * 0.030)
+    y += max(3, int(h * 0.004 * scale)) + int(h * 0.030 * scale)
 
-    # 描述（优先「说人话」），行距放宽、字号小一档
-    desc = (entry.get("desc") or "").strip()
-    if desc:
-        desc = desc[:400]
-        dlines = _crop_lines(desc, desc_font, int(w * 0.72), 6, d)
-        dlh = int(h * 0.030 * 1.66)
-        for ln in dlines:
-            d.text((x0, y), ln, font=desc_font, fill=(235, 235, 245, 205))
-            y += dlh
+    # 描述（完整显示，不截断）
+    dlh = int(h * 0.030 * scale * 1.66)
+    for ln in dlines:
+        d.text((x0, y), ln, font=desc_font, fill=(235, 235, 245, 205))
+        y += dlh
 
-    # 页脚：左下角时钟 / 底部信息，右下角版权
-    footer_font = small_font
+    # 页脚：左下角时钟；右下角日期（年月日 + 周几）
+    small_font = textfonts.load(max(7, int(h * 0.018)), "light")
     if show_clock:
         d.text((int(w * 0.085), int(h * 0.90)), time.strftime("%H:%M"),
-               font=footer_font, fill=(235, 235, 245, 165))
+               font=small_font, fill=(235, 235, 245, 165))
     if footer:
-        d.text((x0, int(h * 0.945)), footer, font=footer_font, fill=(235, 235, 245, 120))
+        tw = d.textlength(footer, font=small_font)
+        d.text((int(w * 0.915) - tw, int(h * 0.945)), footer,
+               font=small_font, fill=(235, 235, 245, 120))
 
     # 软阴影：把文字层复制成黑色并高斯模糊，垫在文字下面
     alpha = layer.split()[3]

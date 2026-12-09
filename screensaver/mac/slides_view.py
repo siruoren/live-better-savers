@@ -31,7 +31,6 @@ from Foundation import NSData, NSRange, NSTimer
 
 from core import bing, book, config
 
-FOOTER = "高性价比人生指南 · 每日更新"
 FADE_OUT, FADE_IN = 0.9, 0.9
 
 GRADE_COLORS = {"A": (61, 214, 140), "B": (249, 180, 78), "C": (168, 172, 180)}
@@ -200,6 +199,7 @@ class SlidesView(NSView):
                 if minute != self._saver_clock_minute:
                     self._saver_clock_minute = minute
                     self._saver_clock.setStringValue_(minute)
+                    self._saver_credit.setStringValue_(config.date_text())  # 跨天刷新
         except Exception:
             pass
 
@@ -226,8 +226,7 @@ class SlidesView(NSView):
             except Exception:
                 pass
             if self._saver_wp and self._saver_wp.get("copyright"):
-                self._saver_credit.setStringValue_(
-                    "%s ｜ %s" % (FOOTER, self._saver_wp["copyright"]))
+                self._saver_credit.setStringValue_(config.date_text())
             if self._saver_entries:
                 self._saver_show_entry(self._saver_entries[self._saver_index])
             else:
@@ -263,8 +262,9 @@ class SlidesView(NSView):
         container.addSubview_(bg)
         self._saver_bg = bg
 
+        # 单文字视图（原版混排样式）：徽章 → 大标题 → 描述，从 0.28h 起
         text_w = w * 0.72
-        text = NSTextView.alloc().initWithFrame_(NSMakeRect(w * 0.085, h * 0.25, text_w, h * 0.5))
+        text = NSTextView.alloc().initWithFrame_(NSMakeRect(w * 0.085, h * 0.10, text_w, h * 0.6))
         text.setEditable_(False)
         text.setSelectable_(False)
         text.setDrawsBackground_(False)
@@ -274,6 +274,7 @@ class SlidesView(NSView):
         tc.setWidthTracksTextView_(False)
         container.addSubview_(text)
         self._saver_text = text
+        self._saver_texts = [text]  # cover 切换时文字整体淡入
 
         small = max(11, int(h * 0.018))
         clock = NSTextField.labelWithString_(time.strftime("%H:%M"))
@@ -283,9 +284,7 @@ class SlidesView(NSView):
         container.addSubview_(clock)
         self._saver_clock = clock
 
-        credit_text = FOOTER
-        if self._saver_wp and self._saver_wp.get("copyright"):
-            credit_text = "%s ｜ %s" % (FOOTER, self._saver_wp["copyright"])
+        credit_text = config.date_text()  # 右下角：年月日 + 周几
         credit = NSTextField.labelWithString_(credit_text)
         credit.setFont_(_font(FONT_REG_CANDIDATES, small))
         credit.setTextColor_(_color((235, 235, 245, 115)))
@@ -356,7 +355,8 @@ class SlidesView(NSView):
             c.animator().setFrame_(final)
             NSAnimationContext.endGrouping()
             # 文字淡入：覆盖进行时文字保持透明，随后 0.5s 淡入
-            self._saver_text.setAlphaValue_(0.0)
+            for t in self._saver_texts:
+                t.setAlphaValue_(0.0)
             NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
                 0.45, self, "saverTextFadeIn:", None, False)
         else:  # fade：原位淡化
@@ -369,11 +369,11 @@ class SlidesView(NSView):
 
     def saverTextFadeIn_(self, timer):
         timer.invalidate()
-        t = self._saver_text
-        NSAnimationContext.beginGrouping()
-        NSAnimationContext.currentContext().setDuration_(0.5)
-        t.animator().setAlphaValue_(1.0)
-        NSAnimationContext.endGrouping()
+        for t in self._saver_texts:
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.currentContext().setDuration_(0.5)
+            t.animator().setAlphaValue_(1.0)
+            NSAnimationContext.endGrouping()
 
     def _saver_show_entry(self, entry):
         if not self._saver_built:
@@ -381,44 +381,53 @@ class SlidesView(NSView):
         try:
             f = self.bounds()
             w, h = f.size.width, f.size.height
-            title_size = int(h * 0.056)
-            desc_size = int(h * 0.030)
-            meta_size = int(h * 0.020)
-
-            title_font = _font(FONT_BOLD_CANDIDATES, title_size, fallback_bold=True)
-            desc_font = _font(FONT_REG_CANDIDATES, desc_size)
-            meta_font = _font(FONT_REG_CANDIDATES, meta_size)
 
             grade = (entry.get("grade") or "-").upper()
             gcolor = GRADE_COLORS.get(grade, GRADE_COLORS["C"])
             rcolor = RATIO_COLORS.get(entry.get("ratio"), (168, 172, 180))
-
-            parts = []
             sec = entry.get("section_title") or ""
-            if sec:
-                parts.append((sec + "   ", {"font": meta_font, "color": (235, 235, 245, 190)}))
-            if grade != "-":
-                parts.append(("%s 级" % grade, {"font": meta_font, "color": gcolor + (235,)}))
-            if entry.get("ratio"):
-                parts.append(("   性价比 %s" % entry["ratio"],
-                              {"font": meta_font, "color": rcolor + (235,)}))
-            parts.append(("\n\n", {"font": meta_font, "color": (255, 255, 255, 0)}))
-            parts.append((entry.get("title", ""),
-                          {"font": title_font, "color": (255, 255, 255, 248),
-                           "shadow": True, "spacing": title_size * 0.30}))
-            parts.append(("\n\n", {"font": title_font, "color": (255, 255, 255, 0)}))
-            desc = (entry.get("desc") or "").strip()
-            if desc:
-                parts.append((desc[:400],
-                              {"font": desc_font, "color": (235, 235, 245, 205),
-                               "spacing": desc_size * 0.66}))
+            desc = (entry.get("desc") or "").strip()  # 条文完整显示，不截断
 
             text = self._saver_text
-            text.textStorage().setAttributedString_(_attr_string(parts))
             lm = text.layoutManager()
-            lm.ensureLayoutForTextContainer_(text.textContainer())
-            used = lm.usedRectForTextContainer_(text.textContainer())
+            # 原版样式：文字块从 0.28h 起连续排版；描述过多时整体字号缩小，
+            # 保证块高不超过固定区域（0.28h → 0.885h，页脚上方）。
             top = h * 0.28
+            max_block = h * 0.58
+            scale = 1.0
+            while True:
+                title_size = int(h * 0.056 * scale)
+                desc_size = int(h * 0.030 * scale)
+                meta_size = int(h * 0.020 * scale)
+                title_font = _font(FONT_BOLD_CANDIDATES, title_size, fallback_bold=True)
+                desc_font = _font(FONT_REG_CANDIDATES, desc_size)
+                meta_font = _font(FONT_REG_CANDIDATES, meta_size)
+
+                parts = []
+                if sec:
+                    parts.append((sec + "   ", {"font": meta_font, "color": (235, 235, 245, 190)}))
+                if grade != "-":
+                    parts.append(("%s 级" % grade, {"font": meta_font, "color": gcolor + (235,)}))
+                if entry.get("ratio"):
+                    parts.append(("   性价比 %s" % entry["ratio"],
+                                  {"font": meta_font, "color": rcolor + (235,)}))
+                parts.append(("\n\n", {"font": meta_font, "color": (255, 255, 255, 0)}))
+                parts.append((entry.get("title", ""),
+                              {"font": title_font, "color": (255, 255, 255, 248),
+                               "shadow": True, "spacing": title_size * 0.30}))
+                parts.append(("\n\n", {"font": title_font, "color": (255, 255, 255, 0)}))
+                if desc:
+                    parts.append((desc,
+                                  {"font": desc_font, "color": (235, 235, 245, 205),
+                                   "spacing": desc_size * 0.66}))
+
+                text.textStorage().setAttributedString_(_attr_string(parts))
+                lm.ensureLayoutForTextContainer_(text.textContainer())
+                used = lm.usedRectForTextContainer_(text.textContainer())
+                if used.size.height <= max_block or scale <= 0.38:
+                    break
+                scale *= 0.92
+
             text.setFrame_(NSMakeRect(w * 0.085, h - top - used.size.height,
                                       text.textContainer().containerSize().width,
                                       used.size.height + 8))
