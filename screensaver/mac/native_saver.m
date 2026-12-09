@@ -659,7 +659,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         self.entryState = [NSMutableDictionary dictionary];
         self.masterState = [NSMutableDictionary dictionary];
         self.childState = [NSMutableDictionary dictionary];
-        self.durations = @[@10, @30, @60, @120, @300, @600, @1200, @1800, @3600];  // 秒
+        self.durations = @[@10, @20, @30, @60, @120, @300, @600, @1200, @1800, @3600];  // 秒
         [self buildModelAndState];
     }
     return self;

@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -159,7 +160,10 @@ def _sync_book(cfg, mts, files, force=False):
 def _sync_laws(cfg, mts, files, force=False):
     """法律：law/ 目录下每部法律一个 JSON，逐文件对比清单时间增量下载。
 
-    单个文件下载失败时保留该法律的旧节数据；全部失败且无旧数据 → False。
+    有更新的文件并行下载（多镜像重试在各文件内部完成）；单个文件失败时保留
+    该法律旧节数据，且其清单时间戳不写入缓存 → 下一轮自动重试，不会卡死。
+    部分失败时缓存 updated 沿用旧值，界面「数据更新时间」不虚报。
+    全部失败且无旧数据 → False。
     """
     law_files = {fn: ts for fn, ts in files.items() if fn.startswith(LAW_DIR)}
     if not law_files:
@@ -179,25 +183,42 @@ def _sync_laws(cfg, mts, files, force=False):
         return True
     secs = [s for s in old_secs
             if s.get("file") not in todo and s.get("file") not in gone]
-    failed = 0
-    for fn in todo:
-        old_group = [s for s in old_secs if s.get("file") == fn]
-        try:
+
+    # 并行下载有更新的法律文件（清单驱动：内容未变的文件清单时间不变，天然跳过）
+    results, failed = {}, 0
+    if todo:
+        def grab(fn):
             text, _src = fetch_text(file_urls(fn), proxy, retries, timeout=20)
             got = json.loads(text).get("sections") or []
             if not got:
                 raise RuntimeError("空文件")
-            secs.extend(dict(s, file=fn) for s in got)
-        except Exception:
-            failed += 1
-            secs.extend(old_group)  # 下载失败但本地有旧版 → 保留旧版
+            return [dict(s, file=fn) for s in got]
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {pool.submit(grab, fn): fn for fn in todo}
+            for fut in as_completed(futs):
+                fn = futs[fut]
+                try:
+                    results[fn] = fut.result()
+                except Exception:
+                    failed += 1
+
+    for fn in todo:  # 按 todo 顺序合并，保证缓存结构稳定
+        if fn in results:
+            secs.extend(results[fn])
+        else:
+            secs.extend(s for s in old_secs if s.get("file") == fn)
     if failed and not any(s.get("file") in todo for s in secs):
         return False  # 全部下载失败且无旧数据可回退
     secs.sort(key=lambda s: s.get("no", 0))
+    # 失败文件的清单时间戳记 0：下一轮对比仍命中，自动重试；成功/未变的照常记录
+    store_files = {fn: (0 if fn in todo and fn not in results else ts)
+                   for fn, ts in law_files.items()}
     _write_json(config.LAWS_CACHE_PATH,
-                {"updated": mts, "gitflow_updated": mts, "source": "repo-mirror",
+                {"updated": (float(old.get("updated") or 0) if failed else mts),
+                 "gitflow_updated": mts, "source": "repo-mirror",
                  "repo": LAW_REPO, "laws": len(law_files),
-                 "sections": secs, "files": law_files})
+                 "sections": secs, "files": store_files})
     return True
 
 
