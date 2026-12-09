@@ -125,19 +125,20 @@ def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer=
         probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
         chip_h = int(h * 0.032 * scale)
         y = chip_h + int(h * 0.030 * scale)
-        tlines = wrap_text(title_text, title_font, max_text_w, probe)
-        y += len(tlines) * int(h * 0.056 * scale * 1.30)
+        tlines = wrap_text(title_text, title_font, max_text_w, probe)  # 标题原字号自适应换行
+        title_lh = int(h * 0.056 * scale * 1.30)
+        y += len(tlines) * title_lh
         y += int(h * 0.012 * scale) + max(3, int(h * 0.004 * scale)) + int(h * 0.030 * scale)
         dlines = wrap_text(desc, desc_font, desc_max_w, probe) if desc else []
         y += len(dlines) * int(h * 0.030 * scale * 1.66)
-        return y, (fonts, chip_h, tlines, dlines)
+        return y, (fonts, chip_h, tlines, dlines, title_lh)
 
     scale = 1.0
     total, laid = layout(scale)
     while total > avail and scale > 0.38:  # 超出固定区域 → 整体缩小字号重排
         scale *= 0.92
         total, laid = layout(scale)
-    (title_font, desc_font, meta_font), chip_h, tlines, dlines = laid
+    (title_font, desc_font, meta_font), chip_h, tlines, dlines, title_lh = laid
 
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
@@ -163,11 +164,10 @@ def render_slide(entry, size, cfg, wallpaper_path=None, show_clock=True, footer=
         cx += tw + pad_x * 2 + int(w * 0.012 * scale)
     y += chip_h + int(h * 0.030 * scale)
 
-    # 加粗大标题（按需换行）
-    lh = int(h * 0.056 * scale * 1.30)
+    # 加粗大标题（原字号，按需换行）
     for ln in tlines:
         d.text((x0, y), ln, font=title_font, fill=WHITE + (248,))
-        y += lh
+        y += title_lh
 
     # 标题下渐隐强调线
     y += int(h * 0.012 * scale)
