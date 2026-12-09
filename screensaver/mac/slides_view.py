@@ -263,17 +263,31 @@ class SlidesView(NSView):
         container.addSubview_(bg)
         self._saver_bg = bg
 
-        text_w = w * 0.72
-        text = NSTextView.alloc().initWithFrame_(NSMakeRect(w * 0.085, h * 0.25, text_w, h * 0.5))
-        text.setEditable_(False)
-        text.setSelectable_(False)
-        text.setDrawsBackground_(False)
-        text.setTextContainerInset_(NSMakePoint(0, 0))
-        tc = text.textContainer()
-        tc.setContainerSize_((text_w, 1e6))
-        tc.setWidthTracksTextView_(False)
-        container.addSubview_(text)
-        self._saver_text = text
+        # 标题块（徽章+标题）：锚定上三分线底部；描述块：三分线下方自适应
+        title_w = w * 0.80
+        ttext = NSTextView.alloc().initWithFrame_(NSMakeRect(w * 0.085, h * 0.10, title_w, h * 0.23))
+        ttext.setEditable_(False)
+        ttext.setSelectable_(False)
+        ttext.setDrawsBackground_(False)
+        ttext.setTextContainerInset_(NSMakePoint(0, 0))
+        ttc = ttext.textContainer()
+        ttc.setContainerSize_((title_w, 1e6))
+        ttc.setWidthTracksTextView_(False)
+        container.addSubview_(ttext)
+        self._saver_title_text = ttext
+
+        desc_w = w * 0.72
+        dtext = NSTextView.alloc().initWithFrame_(NSMakeRect(w * 0.085, h * 0.10, desc_w, h * 0.50))
+        dtext.setEditable_(False)
+        dtext.setSelectable_(False)
+        dtext.setDrawsBackground_(False)
+        dtext.setTextContainerInset_(NSMakePoint(0, 0))
+        dtc = dtext.textContainer()
+        dtc.setContainerSize_((desc_w, 1e6))
+        dtc.setWidthTracksTextView_(False)
+        container.addSubview_(dtext)
+        self._saver_desc_text = dtext
+        self._saver_texts = [ttext, dtext]  # cover 切换时文字整体淡入
 
         small = max(11, int(h * 0.018))
         clock = NSTextField.labelWithString_(time.strftime("%H:%M"))
@@ -356,7 +370,8 @@ class SlidesView(NSView):
             c.animator().setFrame_(final)
             NSAnimationContext.endGrouping()
             # 文字淡入：覆盖进行时文字保持透明，随后 0.5s 淡入
-            self._saver_text.setAlphaValue_(0.0)
+            for t in self._saver_texts:
+                t.setAlphaValue_(0.0)
             NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
                 0.45, self, "saverTextFadeIn:", None, False)
         else:  # fade：原位淡化
@@ -369,11 +384,11 @@ class SlidesView(NSView):
 
     def saverTextFadeIn_(self, timer):
         timer.invalidate()
-        t = self._saver_text
-        NSAnimationContext.beginGrouping()
-        NSAnimationContext.currentContext().setDuration_(0.5)
-        t.animator().setAlphaValue_(1.0)
-        NSAnimationContext.endGrouping()
+        for t in self._saver_texts:
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.currentContext().setDuration_(0.5)
+            t.animator().setAlphaValue_(1.0)
+            NSAnimationContext.endGrouping()
 
     def _saver_show_entry(self, entry):
         if not self._saver_built:
@@ -381,47 +396,69 @@ class SlidesView(NSView):
         try:
             f = self.bounds()
             w, h = f.size.width, f.size.height
-            title_size = int(h * 0.056)
-            desc_size = int(h * 0.030)
-            meta_size = int(h * 0.020)
-
-            title_font = _font(FONT_BOLD_CANDIDATES, title_size, fallback_bold=True)
-            desc_font = _font(FONT_REG_CANDIDATES, desc_size)
-            meta_font = _font(FONT_REG_CANDIDATES, meta_size)
 
             grade = (entry.get("grade") or "-").upper()
             gcolor = GRADE_COLORS.get(grade, GRADE_COLORS["C"])
             rcolor = RATIO_COLORS.get(entry.get("ratio"), (168, 172, 180))
-
-            parts = []
             sec = entry.get("section_title") or ""
-            if sec:
-                parts.append((sec + "   ", {"font": meta_font, "color": (235, 235, 245, 190)}))
-            if grade != "-":
-                parts.append(("%s 级" % grade, {"font": meta_font, "color": gcolor + (235,)}))
-            if entry.get("ratio"):
-                parts.append(("   性价比 %s" % entry["ratio"],
-                              {"font": meta_font, "color": rcolor + (235,)}))
-            parts.append(("\n\n", {"font": meta_font, "color": (255, 255, 255, 0)}))
-            parts.append((entry.get("title", ""),
-                          {"font": title_font, "color": (255, 255, 255, 248),
-                           "shadow": True, "spacing": title_size * 0.30}))
-            parts.append(("\n\n", {"font": title_font, "color": (255, 255, 255, 0)}))
-            desc = (entry.get("desc") or "").strip()
-            if desc:
-                parts.append((desc[:400],
-                              {"font": desc_font, "color": (235, 235, 245, 205),
-                               "spacing": desc_size * 0.66}))
+            desc = (entry.get("desc") or "").strip()  # 条文完整显示，不截断
+            top_third = h * 0.333  # 上三分线：标题块底部锚定位置
 
-            text = self._saver_text
-            text.textStorage().setAttributedString_(_attr_string(parts))
-            lm = text.layoutManager()
-            lm.ensureLayoutForTextContainer_(text.textContainer())
-            used = lm.usedRectForTextContainer_(text.textContainer())
-            top = h * 0.28
-            text.setFrame_(NSMakeRect(w * 0.085, h - top - used.size.height,
-                                      text.textContainer().containerSize().width,
-                                      used.size.height + 8))
+            # ---- 标题块（徽章+标题，缩小字号）底边锚定上三分线 ----
+            ttext = self._saver_title_text
+            tlm = ttext.layoutManager()
+            title_max_h = top_third - h * 0.030  # 顶部留白 0.03h
+            st = 1.0
+            while True:
+                title_size = int(h * 0.040 * st)
+                meta_size = int(h * 0.018 * st)
+                title_font = _font(FONT_BOLD_CANDIDATES, title_size, fallback_bold=True)
+                meta_font = _font(FONT_REG_CANDIDATES, meta_size)
+                parts = []
+                if sec:
+                    parts.append((sec + "   ", {"font": meta_font, "color": (235, 235, 245, 190)}))
+                if grade != "-":
+                    parts.append(("%s 级" % grade, {"font": meta_font, "color": gcolor + (235,)}))
+                if entry.get("ratio"):
+                    parts.append(("   性价比 %s" % entry["ratio"],
+                                  {"font": meta_font, "color": rcolor + (235,)}))
+                parts.append(("\n\n", {"font": meta_font, "color": (255, 255, 255, 0)}))
+                parts.append((entry.get("title", ""),
+                              {"font": title_font, "color": (255, 255, 255, 248),
+                               "shadow": True, "spacing": title_size * 0.30}))
+                ttext.textStorage().setAttributedString_(_attr_string(parts))
+                tlm.ensureLayoutForTextContainer_(ttext.textContainer())
+                tused = tlm.usedRectForTextContainer_(ttext.textContainer())
+                if tused.size.height <= title_max_h or st <= 0.5:
+                    break
+                st *= 0.92
+            ttext.setFrame_(NSMakeRect(w * 0.085, top_third - tused.size.height,
+                                       ttext.textContainer().containerSize().width,
+                                       tused.size.height + 8))
+
+            # ---- 描述块：三分线下方，字号按文字量自适应，完整显示 ----
+            dtext = self._saver_desc_text
+            dlm = dtext.layoutManager()
+            desc_top = top_third + h * 0.030
+            desc_max_h = h * 0.885 - desc_top
+            sd = 1.0
+            while True:
+                desc_size = int(h * 0.030 * sd)
+                desc_font = _font(FONT_REG_CANDIDATES, desc_size)
+                dparts = []
+                if desc:
+                    dparts.append((desc, {"font": desc_font, "color": (235, 235, 245, 205),
+                                          "spacing": desc_size * 0.66}))
+                dtext.textStorage().setAttributedString_(_attr_string(dparts))
+                dlm.ensureLayoutForTextContainer_(dtext.textContainer())
+                dused = dlm.usedRectForTextContainer_(dtext.textContainer())
+                if dused.size.height <= desc_max_h or sd <= 0.38:
+                    break
+                sd *= 0.92
+            dtext.setFrame_(NSMakeRect(w * 0.085, h - desc_top - dused.size.height,
+                                       dtext.textContainer().containerSize().width,
+                                       dused.size.height + 8))
+
             self._saver_shown_since = time.time()
             self._saver_clock_minute = time.strftime("%H:%M")
             self._saver_clock.setStringValue_(self._saver_clock_minute)

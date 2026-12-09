@@ -414,12 +414,13 @@ static NSString *LBLawGroupOf(NSString *title) {
     // 小尺寸下只渲染居中标题 + 描述（字号随高度自适应），其余字段不创建
     BOOL tiny = (h < 150 || w < 240);
 
-    NSTextField *meta = tiny ? nil : [self LBLabelWithSize:MAX(10, h * 0.020)
+    // 标题块（徽章+标题，缩小字号）底边锚定上三分线；描述在三分线下方自适应
+    NSTextField *meta = tiny ? nil : [self LBLabelWithSize:MAX(10, h * 0.018)
                                                      color:[NSColor colorWithWhite:1.0 alpha:0.72]];
     if (!tiny) {
-        [meta setFrame:NSMakeRect(w * 0.085, h * 0.62, w * 0.80, h * 0.045)];
+        [meta setFrame:NSMakeRect(w * 0.085, h * 0.667, w * 0.80, h * 0.030)];
     }
-    NSTextField *title = [self LBLabelWithSize:MAX(tiny ? 9 : 14, h * (tiny ? 0.16 : 0.060))
+    NSTextField *title = [self LBLabelWithSize:MAX(tiny ? 9 : 14, h * (tiny ? 0.16 : 0.042))
                                          color:[NSColor colorWithWhite:1.0 alpha:0.97]];
     title.font = [NSFont fontWithName:@"PingFangSC-Semibold" size:title.font.pointSize]
                  ?: [NSFont fontWithName:@"PingFangSC-Medium" size:title.font.pointSize]
@@ -430,7 +431,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         [title setFrame:NSMakeRect(w * 0.06, (h - th) / 2 + th * 0.12, w * 0.88, th)];
         title.alignment = NSTextAlignmentCenter;
     } else {
-        [title setFrame:NSMakeRect(w * 0.085, h * 0.40, w * 0.80, h * 0.20)];
+        [title setFrame:NSMakeRect(w * 0.085, h * 0.467, w * 0.80, h * 0.20)];
     }
     NSTextField *desc = [self LBLabelWithSize:MAX(tiny ? 7 : 10, h * (tiny ? 0.085 : 0.030))
                                         color:[NSColor colorWithWhite:1.0 alpha:0.80]];
@@ -439,7 +440,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         desc.alignment = NSTextAlignmentCenter;
         desc.lineBreakMode = NSLineBreakByTruncatingTail;
     } else {
-        [desc setFrame:NSMakeRect(w * 0.085, h * 0.16, w * 0.80, h * 0.24)];
+        [desc setFrame:NSMakeRect(w * 0.085, h * 0.115, w * 0.72, h * 0.522)];
     }
     NSTextField *clock = tiny ? nil : [self LBLabelWithSize:MAX(9, h * 0.020)
                                                       color:[NSColor colorWithWhite:1.0 alpha:0.55]];
@@ -462,6 +463,27 @@ static NSString *LBLawGroupOf(NSString *title) {
     LBLog(@"preview views built");
 }
 
+// 描述文字自适应字号：从当前字号起逐步缩小，保证完整显示在 descField 固定区域内
+- (void)fitDescFont:(NSString *)desc {
+    NSTextField *descField = self.descField;
+    if (!descField || !desc.length) return;
+    CGFloat boxW = descField.frame.size.width;
+    CGFloat maxH = descField.frame.size.height;
+    NSFont *base = descField.font;
+    CGFloat s = base.pointSize;
+    while (s > 8) {
+        NSFont *f = [NSFont fontWithName:base.fontName size:s] ?: [NSFont systemFontOfSize:s];
+        CGRect r = [desc boundingRectWithSize:NSMakeSize(boxW, CGFLOAT_MAX)
+                                      options:NSStringDrawingUsesLineFragmentOrigin |
+                                              NSStringDrawingUsesFontLeading
+                                   attributes:@{NSFontAttributeName: f} context:nil];
+        if (r.size.height <= maxH) break;
+        s -= 0.5;
+    }
+    s = MAX(s, 8);
+    descField.font = [NSFont fontWithName:base.fontName size:s] ?: [NSFont systemFontOfSize:s];
+}
+
 - (void)showEntryAtIndex:(NSInteger)i {
     if (!self.viewsBuilt) return;
     if (!self.entries.count) {
@@ -481,9 +503,9 @@ static NSString *LBLawGroupOf(NSString *title) {
         [meta appendFormat:@"   性价比 %@", ratio];
     [self.metaField setStringValue:meta];
     [self.titleField setStringValue:e[@"title"] ?: @""];
-    NSString *desc = e[@"desc"] ?: @"";
-    if (desc.length > 400) desc = [desc substringToIndex:400];
+    NSString *desc = e[@"desc"] ?: @"";  // 条文完整显示，不截断
     [self.descField setStringValue:desc];
+    [self fitDescFont:desc];
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     [fmt setDateFormat:@"HH:mm"];
     [self.clockField setStringValue:[fmt stringFromDate:[NSDate date]]];
@@ -506,9 +528,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         [m appendFormat:@"   性价比 %@", ratio];
     *meta = m;
     *title = e[@"title"] ?: @"";
-    NSString *d = e[@"desc"] ?: @"";
-    if (d.length > 400) d = [d substringToIndex:400];
-    *desc = d;
+    *desc = e[@"desc"] ?: @"";  // 条文完整显示，不截断
 }
 
 // PPT 覆盖式切换：旧文字淡出 → 新文字从底部升起覆盖 + 淡入
@@ -535,6 +555,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         [self.metaField setStringValue:meta];
         [self.titleField setStringValue:title];
         [self.descField setStringValue:desc];
+        [self fitDescFont:desc];
         [self.clockField setStringValue:clock];
         NSInteger k = 0;
         for (NSView *v in fields) {
@@ -602,6 +623,7 @@ static NSString *LBLawGroupOf(NSString *title) {
         [self.metaField setStringValue:meta];
         [self.titleField setStringValue:title];
         [self.descField setStringValue:desc];
+        [self fitDescFont:desc];
         [self.clockField setStringValue:clock];
         [NSAnimationContext beginGrouping];
         [[NSAnimationContext currentContext] setDuration:0.50];
